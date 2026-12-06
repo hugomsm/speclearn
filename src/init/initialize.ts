@@ -2,9 +2,11 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBuiltInAdapterRegistry } from "../adapters/index.js";
-import { ensureProjectConfig } from "../config.js";
+import { ensureProjectConfig, readProjectConfig } from "../config.js";
 
 const COURSE_SCHEMA_FILE = "course-spec.v1.schema.json";
+const NOTES_IGNORE_START = "# SpecLearn managed notes:start";
+const NOTES_IGNORE_END = "# SpecLearn managed notes:end";
 
 export interface InitOptions {
   projectRoot: string;
@@ -67,6 +69,8 @@ export async function initializeWorkspace(options: InitOptions): Promise<void> {
     }
   }
   await writeFile(gitignorePath, gitignore, "utf8");
+  const projectConfig = await readProjectConfig(root);
+  await syncNotesGitIgnore(root, projectConfig.track_notes ?? false);
 
   const registry = createBuiltInAdapterRegistry();
   for (const agent of options.agents) {
@@ -76,6 +80,58 @@ export async function initializeWorkspace(options: InitOptions): Promise<void> {
     }
     await adapter.apply(root);
   }
+}
+
+export async function syncNotesGitIgnore(
+  projectRoot: string,
+  trackNotes: boolean,
+): Promise<void> {
+  const gitignorePath = join(projectRoot, ".gitignore");
+  let source = "";
+  try {
+    source = await readFile(gitignorePath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+  }
+
+  const newline = source.includes("\r\n") ? "\r\n" : "\n";
+  const lines = source.split(/\r?\n/);
+  const startIndices = lines
+    .map((line, index) => line === NOTES_IGNORE_START ? index : -1)
+    .filter((index) => index >= 0);
+  const endIndices = lines
+    .map((line, index) => line === NOTES_IGNORE_END ? index : -1)
+    .filter((index) => index >= 0);
+
+  if (
+    startIndices.length !== endIndices.length ||
+    startIndices.length > 1 ||
+    (startIndices.length === 1 && startIndices[0]! >= endIndices[0]!)
+  ) {
+    throw new Error("Unable to update SpecLearn note ignore rule: managed markers are unbalanced.");
+  }
+
+  let updatedLines = lines;
+  if (trackNotes && startIndices.length === 1) {
+    updatedLines = lines.filter(
+      (_line, index) => index < startIndices[0]! || index > endIndices[0]!,
+    );
+  } else if (!trackNotes && startIndices.length === 0) {
+    const append = [NOTES_IGNORE_START, ".speclearn/notes/", NOTES_IGNORE_END];
+    const existing = lines.length === 1 && lines[0] === "" ? [] : lines;
+    updatedLines = [
+      ...existing,
+      ...(existing.length > 0 && existing[existing.length - 1] !== "" ? [""] : []),
+      ...append,
+      "",
+    ];
+  } else {
+    return;
+  }
+
+  await writeFile(gitignorePath, updatedLines.join(newline), "utf8");
 }
 
 export function parseAgentIds(value: string): string[] {

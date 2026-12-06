@@ -5,8 +5,15 @@ import { z } from "zod";
 export const courseIntroModeSchema = z.enum(["new-course", "first-time", "never"]);
 export type CourseIntroMode = z.infer<typeof courseIntroModeSchema>;
 
+export const booleanPreferenceSchema = z.enum(["true", "false"]).transform((value) => value === "true");
+export type BooleanPreference = "auto_recap" | "track_notes";
+
 const projectConfigSchema = z
-  .object({ course_intro: courseIntroModeSchema.optional() })
+  .object({
+    course_intro: courseIntroModeSchema.optional(),
+    auto_recap: z.boolean().optional(),
+    track_notes: z.boolean().optional(),
+  })
   .passthrough();
 
 export type ProjectConfig = z.infer<typeof projectConfigSchema>;
@@ -50,15 +57,33 @@ async function writeConfig(projectRoot: string, config: ProjectConfig): Promise<
 
 export async function readProjectConfig(projectRoot: string): Promise<ProjectConfig> {
   const config = await readConfigFile(projectRoot);
-  return { ...config, course_intro: config?.course_intro ?? "new-course" };
+  return {
+    ...config,
+    course_intro: config?.course_intro ?? "new-course",
+    auto_recap: config?.auto_recap ?? true,
+    track_notes: config?.track_notes ?? false,
+  };
 }
 
 export async function ensureProjectConfig(projectRoot: string): Promise<void> {
   const config = await readConfigFile(projectRoot);
   if (!config) {
-    await writeConfig(projectRoot, { course_intro: "new-course" });
-  } else if (config.course_intro === undefined) {
-    await writeConfig(projectRoot, { ...config, course_intro: "new-course" });
+    await writeConfig(projectRoot, {
+      course_intro: "new-course",
+      auto_recap: true,
+      track_notes: false,
+    });
+  } else if (
+    config.course_intro === undefined ||
+    config.auto_recap === undefined ||
+    config.track_notes === undefined
+  ) {
+    await writeConfig(projectRoot, {
+      ...config,
+      course_intro: config.course_intro ?? "new-course",
+      auto_recap: config.auto_recap ?? true,
+      track_notes: config.track_notes ?? false,
+    });
   }
 }
 
@@ -73,4 +98,18 @@ export async function setCourseIntro(
   const config = await readConfigFile(projectRoot);
   await writeConfig(projectRoot, { ...config, course_intro: parsedMode.data });
   return parsedMode.data;
+}
+
+export async function setBooleanPreference(
+  projectRoot: string,
+  setting: BooleanPreference,
+  value: string,
+): Promise<boolean> {
+  const parsedValue = booleanPreferenceSchema.safeParse(value);
+  if (!parsedValue.success) {
+    throw new Error(`Unsupported ${setting} value. Choose true or false.`);
+  }
+  const config = await readConfigFile(projectRoot);
+  await writeConfig(projectRoot, { ...config, [setting]: parsedValue.data });
+  return parsedValue.data;
 }

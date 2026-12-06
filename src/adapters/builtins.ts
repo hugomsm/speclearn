@@ -50,6 +50,7 @@ export const claudeAdapter: AgentAdapter = {
       start: "start.md",
       explain: "explain.md",
       verify: "verify.md",
+      recap: "recap.md",
     };
     for (const [name, fileName] of Object.entries(commands)) {
       await writeFileIdempotent(
@@ -130,6 +131,10 @@ export const genericAdapter: AgentAdapter = {
       verify: {
         name: "slx-verify",
         description: "Check your work: run tests and record module completion",
+      },
+      recap: {
+        name: "slx-recap",
+        description: "Write or update a concise, evidence-based learning recap",
       },
     };
 

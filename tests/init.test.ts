@@ -32,7 +32,7 @@ describe("SpecLearn workspace initialization", () => {
     }
   });
 
-  it("preserves JSON preferences and adds the default course introduction setting", async () => {
+  it("preserves JSON preferences and adds missing configuration defaults", async () => {
     const root = await mkdtemp(join(tmpdir(), "speclearn-init-config-"));
     const configPath = join(root, ".speclearn", "config.json");
     try {
@@ -42,13 +42,20 @@ describe("SpecLearn workspace initialization", () => {
       await initializeWorkspace({ projectRoot: root, agents: [] });
 
       const config = JSON.parse(await readFile(configPath, "utf8")) as Record<string, unknown>;
-      expect(config).toEqual({ custom_setting: true, course_intro: "new-course" });
+      expect(config).toEqual({
+        custom_setting: true,
+        course_intro: "new-course",
+        auto_recap: true,
+        track_notes: false,
+      });
 
       await writeFile(configPath, JSON.stringify({ custom_setting: true, course_intro: "never" }), "utf8");
       await initializeWorkspace({ projectRoot: root, agents: [] });
       expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual({
         custom_setting: true,
         course_intro: "never",
+        auto_recap: true,
+        track_notes: false,
       });
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -82,7 +89,39 @@ describe("SpecLearn workspace initialization", () => {
       const gitignore = await readFile(join(root, ".gitignore"), "utf8");
       expect(gitignore.split(/\r?\n/).filter((line) => line === ".speclearn/state/")).toHaveLength(1);
       expect(gitignore.split(/\r?\n/).filter((line) => line === ".speclearn/scratchpad/")).toHaveLength(1);
+      expect(gitignore.split(/\r?\n/).filter((line) => line === ".speclearn/notes/")).toHaveLength(1);
       expect(gitignore).not.toContain(".speclearn/specs/");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("toggles only the managed notes ignore block and preserves user rules", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-notes-gitignore-"));
+    const configPath = join(root, ".speclearn", "config.json");
+    const userRules = "user-pattern\n.speclearn/notes/user-only\n";
+    try {
+      await writeFile(join(root, ".gitignore"), userRules, "utf8");
+      await initializeWorkspace({ projectRoot: root, agents: [] });
+
+      let gitignore = await readFile(join(root, ".gitignore"), "utf8");
+      expect(gitignore).toContain(userRules);
+      expect(gitignore).toContain("# SpecLearn managed notes:start\n.speclearn/notes/\n# SpecLearn managed notes:end");
+
+      await writeFile(configPath, JSON.stringify({ track_notes: true }), "utf8");
+      await initializeWorkspace({ projectRoot: root, agents: [] });
+      gitignore = await readFile(join(root, ".gitignore"), "utf8");
+      expect(gitignore).toContain(userRules);
+      expect(gitignore).not.toContain("# SpecLearn managed notes:start");
+      expect(gitignore).not.toContain(".speclearn/notes/\n");
+
+      await writeFile(configPath, JSON.stringify({ track_notes: false }), "utf8");
+      await initializeWorkspace({ projectRoot: root, agents: [] });
+      await initializeWorkspace({ projectRoot: root, agents: [] });
+      gitignore = await readFile(join(root, ".gitignore"), "utf8");
+      expect(gitignore.split(/\r?\n/).filter((line) => line === ".speclearn/notes/")).toHaveLength(1);
+      expect(gitignore.split(/\r?\n/).filter((line) => line === "# SpecLearn managed notes:start")).toHaveLength(1);
+      expect(gitignore).toContain(userRules);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

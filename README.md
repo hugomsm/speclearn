@@ -318,10 +318,15 @@ SpecLearn is a deterministic, zero-LLM CLI compiler and test runner.
 | `speclearn status` | Show current course progress bar, module tree statuses, and scores |
 | `speclearn start <course> [--intro\|--no-intro]` | Activate a course and report whether `/slx:start` should show its introduction |
 | `speclearn config set course_intro <mode>` | Set the course introduction preference |
+| `speclearn config set auto_recap <true\|false>` | Enable or disable automatic recaps after successful verification |
+| `speclearn config set track_notes <true\|false>` | Choose whether generated course notes are tracked by Git |
+| `speclearn notes [course-id]` | Display notes for the active or selected course |
 | `speclearn verify <module-id> --baseline` | Confirm the module's feature tests fail before implementation begins |
 | `speclearn verify [module-id]` | Run checks and record successful completion after a valid initial test-failure check |
 | `speclearn verify --all` | Re-run tests and integrity checks for every completed module in the active course |
 | `speclearn skip <module-id> [--reason <text>]` | Explicitly bypass a module, recording it as skipped rather than verified or completed |
+| `speclearn lint [path\|course-id] [--strict] [--json] [--check-tests]` | Check COURSE-SPEC structure, project references, and test quality |
+| `speclearn notes [course-id]` | Display notes for the active or selected course |
 
 `speclearn verify --all` leaves skipped modules untouched, reports completed, skipped, and invalidated outcomes separately, and exits with a non-zero status if an audited module fails. A missing or mismatched progress checksum marks that module invalidated; recover it with `speclearn verify <module-id>` or, if you intentionally want to bypass it, `speclearn skip <module-id>`. Skipping should only happen after the learner explicitly asks for it. Never read or edit `.speclearn/state/` directly; use the SpecLearn CLI for progress and verification.
 
@@ -336,6 +341,39 @@ speclearn config set course_intro never
 ```
 
 Use `speclearn start <course> --intro` or `--no-intro` to show or suppress the introduction for one start without changing the saved preference.
+
+Automatic recaps are enabled by default after successful verification. Turn them off with `speclearn config set auto_recap false`; manual `/slx:recap` remains available. Course notes are ignored by Git by default. Opt into tracking them with `speclearn config set track_notes true`.
+
+View notes for the active course or select one explicitly:
+
+```bash
+speclearn notes
+speclearn notes my-course
+```
+
+Because notes are printed to standard output, redirect them to export a copy: `speclearn notes my-course > my-course-notes.md`.
+
+### COURSE-SPEC lint
+
+Run lint on one course by file path or course ID, or omit the selector to check every supported course file under `.speclearn/specs/`:
+
+```bash
+speclearn lint .speclearn/specs/my-course.course.md
+speclearn lint my-course --strict
+speclearn lint --json
+```
+
+Lint keeps COURSE-SPEC 1.0 compatible: `id` is the course ID; `universal_concepts` and `arch_context` describe learning objectives; `rubric_checks` are the acceptance criteria; and `verification.test_command` is the module verification command. It does not require new field names. Omitting `mode` produces a warning because the existing schema defaults it to `sandbox`.
+
+Static checks validate module ordering and command syntax, resolve local file references from the project root, and report missing test files and mandatory ADRs. Missing target files are warnings when their parent path can be safely scaffolded. When a course points to a remote `reference_repo`, references unavailable in the local checkout are warnings rather than assumed missing.
+
+Test-quality checks are intentionally heuristic: empty test files, files without recognizable assertions, and obvious constant placeholder assertions are reported as warnings. These checks cannot prove that tests cover the intended behavior. Warnings do not fail lint by default; `--strict` makes any warning fail. Errors always fail. Use `--json` for machine-readable diagnostics without human-oriented output mixed into standard output, for example:
+
+```bash
+speclearn lint --strict --json > course-lint.json
+```
+
+The optional `--check-tests` runs each module's declared `verification.test_command` in a disposable copy after removing its declared `target_files`. It excludes Git metadata and `.speclearn/state/`, never runs the broader `regression_command`, and does not change the original project. Use it only when you want to execute the course's commands; this is workspace isolation, not an operating-system security sandbox. A failing command confirms the initial test check; a passing suite, launch failure, or isolation/cleanup problem is reported as unconfirmed and fails lint.
 
 ---
 

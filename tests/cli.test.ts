@@ -1,12 +1,29 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BANNER, createCli, main, VERSION } from "../src/cli.js";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readProgress, writeProgress } from "../src/state/progress.js";
 import { verifyModule } from "../src/commands/verify.js";
 
 describe("speclearn CLI", () => {
+  const lintSpec = (id: string, includeMode = true) => `schema_version: "1.0"
+id: ${id}
+title: ${id} course
+author: SpecLearn Tests
+tier: personal
+level: beginner
+estimated_hours: 1
+${includeMode ? "mode: workspace\n" : ""}modules:
+  - id: foundation
+    title: Foundation
+    universal_concepts: [Testing]
+    arch_context: [Application]
+    verification:
+      test_command: pnpm test
+      rubric_checks: [Checks business behavior]
+`;
+
   it("exposes CLI identity and version", () => {
     const program = createCli();
 
@@ -35,6 +52,8 @@ describe("speclearn CLI", () => {
     expect(commandNames).toContain("validate");
     expect(commandNames).toContain("verify");
     expect(commandNames).toContain("config");
+    expect(commandNames).toContain("notes");
+    expect(commandNames).toContain("lint");
     expect(commandNames).not.toContain("lock-tests");
     expect(program.commands.find((command) => command.name() === "validate")?.helpInformation()).toContain("<path>");
     expect(program.commands.find((command) => command.name() === "verify")?.helpInformation()).toContain("--all");
@@ -42,12 +61,17 @@ describe("speclearn CLI", () => {
     expect(program.commands.find((command) => command.name() === "skip")?.helpInformation()).toContain("--reason <text>");
     expect(program.commands.find((command) => command.name() === "start")?.helpInformation()).toContain("--intro");
     expect(program.commands.find((command) => command.name() === "start")?.helpInformation()).toContain("--no-intro");
+    const lintHelp = program.commands.find((command) => command.name() === "lint")?.helpInformation();
+    expect(lintHelp).toContain("[path-or-course-id]");
+    expect(lintHelp).toContain("--strict");
+    expect(lintHelp).toContain("--json");
+    expect(lintHelp).toContain("--check-tests");
     expect(
       program.commands
         .find((command) => command.name() === "config")
         ?.commands.find((command) => command.name() === "set")
         ?.helpInformation(),
-    ).toContain("new-course, first-time, or never");
+    ).toContain("new-course, first-time, never");
   });
 
   it("rejects conflicting course introduction overrides", async () => {
@@ -102,6 +126,218 @@ describe("speclearn CLI", () => {
         "never",
       );
     } finally {
+      process.chdir(previousDirectory);
+      process.exitCode = previousExitCode;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("sets recap preferences and synchronizes the notes ignore rule", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-cli-recap-config-"));
+    const previousDirectory = process.cwd();
+    const previousExitCode = process.exitCode;
+    try {
+      process.chdir(root);
+      await createCli().parseAsync(["node", "speclearn", "config", "set", "auto_recap", "false"]);
+      await createCli().parseAsync(["node", "speclearn", "config", "set", "track_notes", "false"]);
+      expect(JSON.parse(await readFile(join(root, ".speclearn", "config.json"), "utf8"))).toEqual({
+        auto_recap: false,
+        track_notes: false,
+      });
+      expect(await readFile(join(root, ".gitignore"), "utf8")).toContain(".speclearn/notes/");
+
+      await createCli().parseAsync(["node", "speclearn", "config", "set", "track_notes", "true"]);
+      expect(await readFile(join(root, ".gitignore"), "utf8")).not.toContain("# SpecLearn managed notes:start");
+      expect(JSON.parse(await readFile(join(root, ".speclearn", "config.json"), "utf8")).track_notes).toBe(
+        true,
+      );
+    } finally {
+      process.chdir(previousDirectory);
+      process.exitCode = previousExitCode;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("prints notes for the active course or a selected course", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-cli-notes-"));
+    const previousDirectory = process.cwd();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await writeProgress(root, {
+        active_course_id: "active-course",
+        sandbox: {},
+        modules: [],
+      });
+      await mkdir(join(root, ".speclearn", "notes"), { recursive: true });
+      await writeFile(join(root, ".speclearn", "notes", "active-course.md"), "Active course recap");
+      await writeFile(join(root, ".speclearn", "notes", "other-course.md"), "Selected course recap");
+      process.chdir(root);
+
+      await createCli().parseAsync(["node", "speclearn", "notes"]);
+      await createCli().parseAsync(["node", "speclearn", "notes", "other-course"]);
+
+      expect(log).toHaveBeenNthCalledWith(1, "Active course recap");
+      expect(log).toHaveBeenNthCalledWith(2, "Selected course recap");
+    } finally {
+      log.mockRestore();
+      process.chdir(previousDirectory);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reports missing notes and requires a course ID when no course is active", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-cli-notes-missing-"));
+    const previousDirectory = process.cwd();
+    const previousExitCode = process.exitCode;
+    try {
+      process.chdir(root);
+      await createCli().parseAsync(["node", "speclearn", "notes", "missing-course"]);
+      expect(process.exitCode).toBe(1);
+
+      process.exitCode = undefined;
+      await createCli().parseAsync(["node", "speclearn", "notes"]);
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.chdir(previousDirectory);
+      process.exitCode = previousExitCode;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("lints selected paths and course IDs and returns strict warning exit codes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-cli-lint-"));
+    const previousDirectory = process.cwd();
+    const previousExitCode = process.exitCode;
+    try {
+      const specs = join(root, ".speclearn", "specs", "nested");
+      await mkdir(specs, { recursive: true });
+      await writeFile(join(specs, "lint-course.course.yaml"), lintSpec("lint-course", false), "utf8");
+      process.chdir(root);
+
+      await createCli().parseAsync([
+        "node",
+        "speclearn",
+        "lint",
+        join(specs, "lint-course.course.yaml"),
+      ]);
+      expect(process.exitCode ?? 0).toBe(0);
+
+      await createCli().parseAsync(["node", "speclearn", "lint", "lint-course"]);
+      expect(process.exitCode ?? 0).toBe(0);
+
+      process.exitCode = undefined;
+      await createCli().parseAsync(["node", "speclearn", "lint", "lint-course", "--strict"]);
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.chdir(previousDirectory);
+      process.exitCode = previousExitCode;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("discovers all local specs and emits clean JSON with ambiguity and empty results", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-cli-lint-json-"));
+    const previousDirectory = process.cwd();
+    const previousExitCode = process.exitCode;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const specs = join(root, ".speclearn", "specs");
+      await mkdir(join(specs, "one"), { recursive: true });
+      await mkdir(join(specs, "two"), { recursive: true });
+      await writeFile(join(specs, "one", "same.course.yaml"), lintSpec("same", false), "utf8");
+      await writeFile(
+        join(specs, "two", "same.course.md"),
+        `---\n${lintSpec("same", false)}---\n`,
+        "utf8",
+      );
+      process.chdir(root);
+
+      await createCli().parseAsync(["node", "speclearn", "lint", "--json"]);
+      const report = JSON.parse(String(log.mock.calls[0]?.[0])) as {
+        courses: unknown[];
+        diagnostics: Array<{ rule: string }>;
+        exitCode: number;
+      };
+      expect(report.courses).toHaveLength(2);
+      expect(report.exitCode).toBe(0);
+      expect(report.diagnostics).toEqual(
+        expect.arrayContaining([expect.objectContaining({ rule: "lint.course.mode_defaulted" })]),
+      );
+
+      log.mockClear();
+      process.exitCode = undefined;
+      await createCli().parseAsync(["node", "speclearn", "lint", "same", "--json"]);
+      const ambiguous = JSON.parse(String(log.mock.calls[0]?.[0])) as {
+        diagnostics: Array<{ rule: string }>;
+        exitCode: number;
+      };
+      expect(ambiguous.exitCode).toBe(1);
+      expect(ambiguous.diagnostics[0]?.rule).toBe("lint.selector.invalid");
+
+      await rm(specs, { recursive: true, force: true });
+      log.mockClear();
+      process.exitCode = undefined;
+      await createCli().parseAsync(["node", "speclearn", "lint", "--json"]);
+      const empty = JSON.parse(String(log.mock.calls[0]?.[0])) as {
+        diagnostics: Array<{ message: string }>;
+        exitCode: number;
+      };
+      expect(empty.exitCode).toBe(1);
+      expect(empty.diagnostics[0]?.message).toContain("No COURSE-SPEC files found");
+    } finally {
+      log.mockRestore();
+      process.chdir(previousDirectory);
+      process.exitCode = previousExitCode;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("includes isolated baseline outcomes in lint JSON when --check-tests is requested", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-cli-lint-live-"));
+    const previousDirectory = process.cwd();
+    const previousExitCode = process.exitCode;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const specs = join(root, ".speclearn", "specs");
+      await mkdir(specs, { recursive: true });
+      await mkdir(join(root, "src"), { recursive: true });
+      await writeFile(join(root, "src", "implementation.js"), "module.exports = true;\n", "utf8");
+      await writeFile(
+        join(specs, "live.course.yaml"),
+        `schema_version: "1.0"
+id: live-course
+title: Live Course
+author: SpecLearn Tests
+tier: personal
+level: beginner
+estimated_hours: 1
+mode: workspace
+modules:
+  - id: feature
+    title: Feature
+    universal_concepts: [Testing]
+    arch_context: [Application]
+    target_files: [src/implementation.js]
+    verification:
+      test_command: 'node -e "process.exit(1)"'
+      rubric_checks: [Checks behavior]
+`,
+        "utf8",
+      );
+      process.chdir(root);
+      await createCli().parseAsync(["node", "speclearn", "lint", "live-course", "--check-tests", "--json"]);
+
+      const report = JSON.parse(String(log.mock.calls[0]?.[0])) as {
+        courses: Array<{ baselineChecks: Array<{ status: string }> }>;
+        exitCode: number;
+      };
+      expect(report.courses[0]?.baselineChecks[0]?.status).toBe("confirmed");
+      expect(report.exitCode).toBe(0);
+      await expect(readFile(join(root, "src", "implementation.js"), "utf8")).resolves.toBe(
+        "module.exports = true;\n",
+      );
+    } finally {
+      log.mockRestore();
       process.chdir(previousDirectory);
       process.exitCode = previousExitCode;
       await rm(root, { recursive: true, force: true });
