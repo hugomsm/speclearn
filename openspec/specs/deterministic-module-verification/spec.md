@@ -45,3 +45,58 @@ The CLI SHALL report test success or failure in a stable, terminal-readable form
 #### Scenario: Regression command failure blocks completion
 - **WHEN** regression command execution returns a non-zero exit code
 - **THEN** the CLI SHALL report the regression failure stdout and stderr, SHALL preserve module completion state, and SHALL not advance the learning path
+
+### Requirement: Course-wide verification audit
+The verifier SHALL audit completed modules in the active course by re-running their declared automated checks and validating their locked test-file hashes.
+
+#### Scenario: All completed modules are audited
+- **WHEN** the learner runs `speclearn verify --all`
+- **THEN** the CLI SHALL re-run each completed module's declared test command and any required regression command
+- **AND** SHALL validate each module's locked test-file hashes before accepting the audit
+
+#### Scenario: A completed module fails its audit
+- **WHEN** an audited module's test command, regression command, or test-file integrity check fails
+- **THEN** the CLI SHALL invalidate that module's completion so it no longer satisfies prerequisites
+- **AND** SHALL report the failed module and reason without presenting it as completed
+
+#### Scenario: A module is skipped
+- **WHEN** `speclearn verify --all` encounters a module with a valid `skipped` state
+- **THEN** the CLI SHALL not run tests for that module or change its skipped state
+- **AND** SHALL identify it as skipped, distinct from audited completion
+
+#### Scenario: Audit reports course outcomes
+- **WHEN** the course-wide audit finishes
+- **THEN** the CLI SHALL report each audited module as completed or invalidated and each bypassed module as skipped
+- **AND** SHALL return a non-zero process status if any completed module fails its audit
+
+### Requirement: Initial failing test check
+The verifier SHALL confirm that a module's feature tests fail before implementation and SHALL require that evidence before recording completion.
+
+#### Scenario: Module tests fail before implementation
+- **WHEN** the learner runs `speclearn verify <module> --baseline` and the module's feature-test command launches and exits non-zero
+- **THEN** the CLI SHALL record `initial_failure_verified: true` and report that module tests fail before implementation begins
+
+#### Scenario: Module tests pass before implementation
+- **WHEN** the feature-test command exits successfully during the Initial Failing Test Check before any implementation code is written
+- **THEN** the CLI SHALL tell the learner to strengthen test assertions before starting
+- **AND** SHALL NOT record `initial_failure_verified: true` or permit the learner to proceed to implementation
+
+#### Scenario: Test command cannot launch
+- **WHEN** the feature-test command cannot be launched
+- **THEN** the CLI SHALL report the launch failure and SHALL NOT record valid initial test-failure evidence
+
+#### Scenario: Normal verification has no initial test-failure evidence
+- **WHEN** the learner runs `speclearn verify <module>` without valid `initial_failure_verified` evidence
+- **THEN** the verifier SHALL refuse to mark the module completed and SHALL direct the learner to run `speclearn verify <module> --baseline`
+
+#### Scenario: Workspace check avoids unrelated regressions
+- **WHEN** a workspace module defines feature tests and a broader regression command
+- **THEN** the Initial Failing Test Check SHALL run only the module's `verification.test_command` and SHALL NOT use the broader regression command
+
+#### Scenario: Sandbox check tests the active module
+- **WHEN** a module is started in sandbox mode
+- **THEN** the Initial Failing Test Check SHALL run that module's declared feature-test command before implementation begins
+
+#### Scenario: Existing completion predates the initial test-failure check
+- **WHEN** a module was already completed before the Initial Failing Test Check was introduced and has no initial test-failure evidence
+- **THEN** normal verification SHALL NOT invalidate that recorded completion solely because the evidence is absent

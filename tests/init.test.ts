@@ -22,8 +22,51 @@ describe("SpecLearn workspace initialization", () => {
       await expect(readFile(keepFile, "utf8")).resolves.toBe("keep me");
       await expect(readFile(join(root, ".speclearn", "config.yaml"), "utf8")).resolves.toContain("schema_version");
       await expect(
+        readFile(join(root, ".speclearn", "config.json"), "utf8"),
+      ).resolves.toContain('"course_intro": "new-course"');
+      await expect(
         readFile(schemaFile, "utf8"),
       ).resolves.toBe(await readFile(join(process.cwd(), "schemas", "course-spec.v1.schema.json"), "utf8"));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves JSON preferences and adds the default course introduction setting", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-init-config-"));
+    const configPath = join(root, ".speclearn", "config.json");
+    try {
+      await mkdir(join(root, ".speclearn"), { recursive: true });
+      await writeFile(configPath, JSON.stringify({ custom_setting: true }), "utf8");
+
+      await initializeWorkspace({ projectRoot: root, agents: [] });
+
+      const config = JSON.parse(await readFile(configPath, "utf8")) as Record<string, unknown>;
+      expect(config).toEqual({ custom_setting: true, course_intro: "new-course" });
+
+      await writeFile(configPath, JSON.stringify({ custom_setting: true, course_intro: "never" }), "utf8");
+      await initializeWorkspace({ projectRoot: root, agents: [] });
+      expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual({
+        custom_setting: true,
+        course_intro: "never",
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reports malformed or invalid course introduction configuration without replacing it", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-init-invalid-config-"));
+    const configPath = join(root, ".speclearn", "config.json");
+    try {
+      await mkdir(join(root, ".speclearn"), { recursive: true });
+      for (const source of ["{", '{"course_intro":"sometimes"}']) {
+        await writeFile(configPath, source, "utf8");
+        await expect(initializeWorkspace({ projectRoot: root, agents: [] })).rejects.toThrow(
+          "Invalid .speclearn/config.json",
+        );
+        await expect(readFile(configPath, "utf8")).resolves.toBe(source);
+      }
     } finally {
       await rm(root, { recursive: true, force: true });
     }

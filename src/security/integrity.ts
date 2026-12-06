@@ -61,7 +61,7 @@ export async function verifyTestFiles(
     return {
       valid: false,
       hashes: {},
-      errors: ["Test files haven't been snapshotted yet. Run speclearn lock-tests before verifying."],
+      errors: ["No trusted test snapshot is available. Run speclearn verify <module> to create one."],
     };
   }
 
