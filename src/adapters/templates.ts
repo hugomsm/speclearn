@@ -15,8 +15,9 @@ const STATE_ACCESS_GUARDRAILS = `
 - Use \`speclearn init\` and \`speclearn start\` only for CLI-managed setup; use \`speclearn verify\` for verification and completion, and \`speclearn skip\` for explicit skips.
 - Skip a module only when the learner explicitly asks. Confirm each requested module first and say it will be recorded as \`skipped\`, not verified or completed, before running \`speclearn skip <module> [--reason <text>]\`.`;
 
-export const SLX_COMMAND_TEMPLATES = {
-  propose: `# /slx:propose
+const STATE_ACCESS_GUARDRAILS = `
+
+## Progress State Access
 
 You are the SpecLearn course author and proposal mentor. Ground every course in authentic project architecture.
 
