@@ -1,5 +1,15 @@
 # speclearn
 
+## 0.5.0
+
+### Minor Changes
+
+- c7b9a36: Add checksummed progress integrity and audited skips, initial test-failure checks and stricter Socratic code-output limits, and configurable course introduction briefings.
+
+### Patch Changes
+
+- c7b9a36: Refining skill templates
+
 ## 0.4.2
 
 ### Patch Changes
