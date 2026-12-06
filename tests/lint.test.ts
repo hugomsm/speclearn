@@ -302,17 +302,17 @@ context_sources:
           expect.objectContaining({
             rule: "lint.test.empty_file",
             module: "quality",
-            file: "tests\\empty.test.ts",
+            file: join("tests", "empty.test.ts"),
           }),
           expect.objectContaining({
             rule: "lint.test.no_assertions",
             module: "quality",
-            file: "tests\\no-assertions.test.ts",
+            file: join("tests", "no-assertions.test.ts"),
           }),
           expect.objectContaining({
             rule: "lint.test.placeholder_assertion",
             module: "quality",
-            file: "tests\\placeholder.test.ts",
+            file: join("tests", "placeholder.test.ts"),
             line: 1,
           }),
         ]),
