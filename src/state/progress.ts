@@ -1,11 +1,15 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import type { CourseModule } from "../schema/course-spec.js";
 
 export const moduleStatusSchema = z.enum([
   "locked",
   "available",
   "in_progress",
+  "invalidated",
+  "skipped",
   "skipped_mastered",
   "completed",
 ]);
@@ -16,11 +20,23 @@ export const progressModuleSchema = z.object({
   test_file_sha256: z.record(z.string()).optional(),
   verification_signature: z.string().min(1).optional(),
   completed_at: z.string().datetime().optional(),
+  state_updated_at: z.string().datetime().optional(),
+  state_checksum: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  skipped_at: z.string().datetime().optional(),
+  skip_reason: z.string().optional(),
+  initial_failure_verified: z.boolean().optional(),
 });
 
 export const progressStateSchema = z.object({
   active_course_id: z.string().nullable().default(null),
   active_course_path: z.string().optional(),
+  course_intro_due: z.boolean().optional(),
+  course_start_history: z
+    .object({
+      first_course_id: z.string().nullable(),
+      started_course_ids: z.array(z.string()),
+    })
+    .optional(),
   mode: z.enum(["sandbox", "workspace"]).optional(),
   sandbox: z
     .object({
@@ -34,6 +50,104 @@ export const progressStateSchema = z.object({
 export type ProgressState = z.infer<typeof progressStateSchema>;
 export type ProgressModule = z.infer<typeof progressModuleSchema>;
 
+function stateChecksumPayload(module: ProgressModule): Record<string, unknown> {
+  return {
+    id: module.id,
+    status: module.status,
+    state_updated_at: module.state_updated_at,
+    ...(module.test_file_sha256
+      ? {
+          test_file_sha256: Object.fromEntries(
+            Object.entries(module.test_file_sha256).sort(([left], [right]) =>
+              left.localeCompare(right),
+            ),
+          ),
+        }
+      : {}),
+    ...(module.verification_signature !== undefined
+      ? { verification_signature: module.verification_signature }
+      : {}),
+    ...(module.completed_at !== undefined ? { completed_at: module.completed_at } : {}),
+    ...(module.skipped_at !== undefined ? { skipped_at: module.skipped_at } : {}),
+    ...(module.skip_reason !== undefined ? { skip_reason: module.skip_reason } : {}),
+    ...(module.initial_failure_verified !== undefined
+      ? { initial_failure_verified: module.initial_failure_verified }
+      : {}),
+  };
+}
+
+export function calculateStateChecksum(module: ProgressModule): string {
+  return createHash("sha256")
+    .update(JSON.stringify(stateChecksumPayload(module)))
+    .digest("hex");
+}
+
+export function reconcilePrerequisiteAvailability(
+  courseModules: CourseModule[],
+  modules: ProgressModule[],
+): ProgressModule[] {
+  const reconciled = [...modules];
+  let changed = true;
+
+  while (changed) {
+    changed = false;
+    for (const courseModule of courseModules) {
+      const stateIndex = reconciled.findIndex((module) => module.id === courseModule.id);
+      const state = reconciled[stateIndex];
+      if (!state || state.status === "invalidated") {
+        continue;
+      }
+
+      const prerequisitesMet = courseModule.prerequisites.every((prerequisite) => {
+        const prerequisiteState = reconciled.find((module) => module.id === prerequisite);
+        return (
+          prerequisiteState?.status === "completed" ||
+          prerequisiteState?.status === "skipped"
+        );
+      });
+
+      let nextStatus: ProgressModule["status"] = state.status;
+      if (!prerequisitesMet) {
+        if (
+          state.status === "completed" ||
+          state.status === "skipped" ||
+          state.status === "skipped_mastered"
+        ) {
+          nextStatus = "invalidated";
+        } else if (state.status === "available" || state.status === "in_progress") {
+          nextStatus = "locked";
+        }
+      } else if (state.status === "locked") {
+        nextStatus = "available";
+      }
+
+      if (nextStatus !== state.status) {
+        reconciled[stateIndex] = { ...state, status: nextStatus };
+        changed = true;
+      }
+    }
+  }
+
+  return reconciled;
+}
+
+function hasValidStateChecksum(module: ProgressModule): boolean {
+  return Boolean(
+    module.state_updated_at &&
+      module.state_checksum &&
+      calculateStateChecksum(module) === module.state_checksum,
+  );
+}
+
+function signAuthorizedModuleState(module: ProgressModule): ProgressModule {
+  if (module.status === "invalidated" || hasValidStateChecksum(module)) {
+    return module;
+  }
+
+  const updated = { ...module, state_updated_at: new Date().toISOString() };
+  return { ...updated, state_checksum: calculateStateChecksum(updated) };
+}
+
 export function progressPath(projectRoot: string): string {
   return join(projectRoot, ".speclearn", "state", "progress.json");
 }
@@ -45,7 +159,12 @@ export async function readProgress(projectRoot: string): Promise<ProgressState |
     if (!parsed.success) {
       throw new Error(`Invalid .speclearn/state/progress.json: ${parsed.error.message}`);
     }
-    return parsed.data;
+    return {
+      ...parsed.data,
+      modules: parsed.data.modules.map((module) =>
+        hasValidStateChecksum(module) ? module : { ...module, status: "invalidated" as const },
+      ),
+    };
   } catch (error) {
     if (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") {
       return null;
@@ -61,7 +180,10 @@ export async function writeProgress(projectRoot: string, state: ProgressState): 
   if (completedWithoutEvidence) {
     throw new Error(`Completed module ${completedWithoutEvidence.id} lacks verification evidence`);
   }
-  const parsed = progressStateSchema.parse(state);
+  const parsed = progressStateSchema.parse({
+    ...state,
+    modules: state.modules.map(signAuthorizedModuleState),
+  });
   const target = progressPath(projectRoot);
   await mkdir(dirname(target), { recursive: true });
   const temporary = `${target}.tmp-${process.pid}`;
@@ -97,8 +219,22 @@ export function renderDagStatus(state: ProgressState): string {
   state.modules.forEach((module, index) => {
     const connector = index === state.modules.length - 1 ? "└──" : "├──";
     const evidence =
-      module.status === "completed" && module.verification_signature ? " [verified]" : "";
+      module.status === "completed" && module.verification_signature
+        ? " [verified]"
+        : module.status === "skipped"
+          ? " [skipped; not verified]"
+          : module.status === "invalidated"
+            ? " [unverified]"
+            : "";
     lines.push(`${connector} ${module.id}: ${module.status}${evidence}`);
   });
+  const invalidatedModules = state.modules
+    .filter((module) => module.status === "invalidated")
+    .map((module) => module.id);
+  if (invalidatedModules.length > 0) {
+    lines.push(
+      `Unverified progress: run speclearn verify <module> or speclearn skip <module> for ${invalidatedModules.join(", ")}.`,
+    );
+  }
   return lines.join("\n");
 }

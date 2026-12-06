@@ -73,22 +73,20 @@ The CLI SHALL expose `init` as an interactive or explicit non-interactive worksp
 - **THEN** the CLI SHALL report the failure and SHALL not claim initialization succeeded
 
 ### Requirement: Status command
-
 The CLI SHALL expose `status` to read and render local learning progress.
 
 #### Scenario: Status is requested
-
 - **WHEN** the user runs `speclearn status`
 - **THEN** the CLI SHALL render the local progress state and return successfully
+- **AND** SHALL distinguish completed, skipped, and invalidated modules
 
 #### Scenario: Progress state is unavailable or invalid
-
-- **WHEN** the progress file is missing or malformed
+- **WHEN** the progress file is missing, malformed, or contains a module with a missing or mismatched state checksum
 - **THEN** the CLI SHALL explain whether initialization is required or state integrity is invalid
+- **AND** SHALL tell the learner to re-verify or explicitly skip an invalidated module
 
 ### Requirement: Start course command
-
-The CLI SHALL provide `speclearn start <course>` with optional `--sandbox` or `--workspace` flags to activate course progress, establish the effective delivery mode, and initialize a safe sandbox when operating in sandbox mode.
+The CLI SHALL provide `speclearn start <course>` with optional `--sandbox`, `--workspace`, `--intro`, and `--no-intro` flags to activate course progress, establish the effective delivery mode, and resolve the course introduction decision.
 
 #### Scenario: Course starts safely
 
@@ -101,52 +99,91 @@ The CLI SHALL provide `speclearn start <course>` with optional `--sandbox` or `-
 - **THEN** the CLI SHALL not modify the production workspace or active progress
 
 #### Scenario: Delivery mode override is provided
-
 - **WHEN** the user runs `speclearn start <course> --workspace` or `speclearn start <course> --sandbox`
 - **THEN** the CLI SHALL record the specified delivery mode in progress state as the session override
 - **AND** SHALL not mutate the source COURSE-SPEC file
 
-### Requirement: Skip mastered module command
+#### Scenario: Course introduction decision is reported
+- **WHEN** `speclearn start <course>` completes course activation
+- **THEN** its result SHALL clearly indicate whether `/slx:start` should show the briefing
+- **AND** the decision SHALL use the saved preference, course history, and any one-time override
 
-The CLI SHALL provide `speclearn skip <module>` to mark demonstrated mastery and unlock downstream nodes.
+#### Scenario: Course introduction is overridden
+- **WHEN** the learner runs `speclearn start <course> --intro` or `--no-intro`
+- **THEN** the CLI SHALL show or suppress the introduction for that invocation regardless of the saved preference
+- **AND** SHALL not change the saved preference
+
+#### Scenario: Conflicting course introduction overrides are supplied
+- **WHEN** the learner supplies both `--intro` and `--no-intro`
+- **THEN** the CLI SHALL reject the command with a clear error
+
+### Requirement: Course introduction configuration command
+The CLI SHALL let learners set the course introduction preference to `new-course`, `first-time`, or `never`.
+
+#### Scenario: A valid preference is set
+- **WHEN** the learner runs `speclearn config set course_intro <mode>` with a supported mode
+- **THEN** the CLI SHALL save the preference in `.speclearn/config.json` and confirm the selected mode
+
+#### Scenario: An unsupported preference is set
+- **WHEN** the learner supplies a value other than `new-course`, `first-time`, or `never`
+- **THEN** the CLI SHALL report the supported values and SHALL leave configuration unchanged
+
+#### Scenario: New-course preference is resolved
+- **WHEN** the saved preference is `new-course`
+- **THEN** `speclearn start <course>` SHALL request an introduction for a course not previously started and skip it for a resumed course
+
+#### Scenario: First-time preference is resolved
+- **WHEN** the saved preference is `first-time`
+- **THEN** `speclearn start <course>` SHALL request an introduction only for the repository's first course start
+
+#### Scenario: Never preference is resolved
+- **WHEN** the saved preference is `never`
+- **THEN** `speclearn start <course>` SHALL skip the introduction
+
+### Requirement: Skip mastered module command
+The CLI SHALL provide `speclearn skip <module> [--reason <text>]` to record an explicit, audited module bypass without marking it completed.
 
 #### Scenario: Mastery skip is accepted
-
-- **WHEN** the student has demonstrated mastery accepted by the `/slx:start` diagnostic boundary
-- **THEN** the CLI SHALL mark the module `skipped_mastered` and update prerequisite-aware availability
+- **WHEN** the learner explicitly requests `speclearn skip <module>` with an optional reason
+- **THEN** the CLI SHALL record the module as `skipped`, set `skipped_at`, preserve the optional reason, and store a valid state checksum
+- **AND** SHALL report that skipped is distinct from verified or completed
 
 #### Scenario: Mastery evidence is absent
+- **WHEN** the learner explicitly requests a bypass without claiming demonstrated mastery
+- **THEN** the CLI SHALL record the module as `skipped` rather than completed and SHALL not require test evidence
 
-- **WHEN** no mastery evidence is supplied
-- **THEN** the CLI SHALL leave module state unchanged and report the requirement
+#### Scenario: Skipped module unlocks downstream work
+- **WHEN** a module has a valid skipped state
+- **THEN** the CLI SHALL update prerequisite-aware availability for eligible downstream modules
 
 ### Requirement: Verify command
-
-The CLI SHALL expose `verify [module-id]` for deterministic module verification.
+The CLI SHALL expose `verify [module-id]` for deterministic module verification and `verify --all` for auditing completed modules in the active course.
 
 #### Scenario: Verify command runs
-
 - **WHEN** the user runs `speclearn verify [module-id]`
 - **THEN** the CLI SHALL execute the module test command and integrity checks and SHALL set a non-zero process status on failure
 
-#### Scenario: Regression command runs on feature test success
+#### Scenario: Course-wide audit runs
+- **WHEN** the user runs `speclearn verify --all`
+- **THEN** the CLI SHALL re-run automated checks and validate locked test hashes for all completed modules in the active course
+- **AND** SHALL clearly distinguish completed audit results from skipped modules
+- **AND** SHALL set a non-zero process status if an audited module fails and is invalidated
 
+#### Scenario: Initial Failing Test Check is requested
+- **WHEN** the user runs `speclearn verify <module-id> --baseline`
+- **THEN** the CLI SHALL run the module's feature-test command and report whether it failed before implementation
+- **AND** SHALL not mark the module completed from this check
+- **AND** SHALL exit successfully when a launched test command confirms the initial failure
+
+#### Scenario: Tests already pass or the command cannot run
+- **WHEN** tests pass before implementation during the Initial Failing Test Check, or the feature-test command cannot be launched
+- **THEN** the CLI SHALL report the specific outcome
+- **AND** for passing tests SHALL tell the learner to strengthen test assertions before starting
+- **AND** SHALL not record valid initial test-failure evidence and SHALL set a non-zero process status
+
+#### Scenario: Regression command runs on feature test success
 - **WHEN** the module declares a `regression_command` and feature tests pass
 - **THEN** the CLI SHALL run the regression command and require exit code 0 before marking the module completed
-
-### Requirement: Lock-tests command
-
-The CLI SHALL expose `lock-tests [module-id]` for recording a snapshot of declared test files to provide tamper-proof verification.
-
-#### Scenario: Lock-tests command runs
-
-- **WHEN** the user runs `speclearn lock-tests [module-id]`
-- **THEN** the CLI SHALL compute and store hashes for the selected module's test files to snapshot them for verification
-
-#### Scenario: Lock-tests help text
-
-- **WHEN** the user runs `speclearn lock-tests --help`
-- **THEN** the description SHALL communicate that the command records a snapshot of test files to detect tampering during verification, without exposing SHA-256 as the primary framing
 
 ### Requirement: CLI command descriptions
 

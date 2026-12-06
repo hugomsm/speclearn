@@ -1,9 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  calculateStateChecksum,
   createEmptyProgress,
+  progressPath,
   progressStateSchema,
   readProgress,
   renderDagStatus,
@@ -77,6 +79,104 @@ describe("SpecLearn progress state", () => {
       const state = await readProgress(root);
       expect(state?.sandbox.branch).toBe("learning/typescript-basics");
       expect(state?.modules[0]?.status).toBe("in_progress");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("adds a deterministic checksum to newly written module state", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-progress-checksum-"));
+    try {
+      await writeProgress(root, {
+        active_course_id: "typescript-basics",
+        modules: [{ id: "types", status: "available" }],
+        sandbox: {},
+      });
+
+      const state = await readProgress(root);
+      const module = state?.modules[0];
+      if (!module) {
+        throw new Error("Expected the module to be present in progress state");
+      }
+      expect(module?.status).toBe("available");
+      expect(module?.state_updated_at).toBeDefined();
+      expect(module.state_checksum).toBe(calculateStateChecksum(module));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("checksums initial test-failure evidence without inventing it for completed legacy state", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-progress-initial-failure-"));
+    try {
+      const stateWithoutEvidence = {
+        id: "new-module",
+        status: "available" as const,
+        state_updated_at: "2026-11-19T12:00:00.000Z",
+      };
+      expect(calculateStateChecksum(stateWithoutEvidence)).not.toBe(
+        calculateStateChecksum({ ...stateWithoutEvidence, initial_failure_verified: false }),
+      );
+
+      await writeProgress(root, {
+        active_course_id: "legacy-course",
+        sandbox: {},
+        modules: [{
+          id: "legacy-completed",
+          status: "completed",
+          test_file_sha256: { "tests/legacy.test.ts": "legacy-hash" },
+          verification_signature: "legacy-signature",
+          completed_at: "2026-11-19T12:00:00.000Z",
+        }],
+      });
+
+      const legacy = await readProgress(root);
+      expect(legacy?.modules[0]?.status).toBe("completed");
+      expect(legacy?.modules[0]?.initial_failure_verified).toBeUndefined();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("invalidates edited and legacy module entries without changing the file on read", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-progress-invalidated-"));
+    const file = progressPath(root);
+    try {
+      await writeProgress(root, {
+        active_course_id: "typescript-basics",
+        modules: [{ id: "types", status: "available" }],
+        sandbox: {},
+      });
+
+      const validSource = await readFile(file, "utf8");
+      const editedSource = validSource.replace('"status": "available"', '"status": "in_progress"');
+      await writeFile(file, editedSource, "utf8");
+
+      const edited = await readProgress(root);
+      expect(edited?.modules[0]?.status).toBe("invalidated");
+      await expect(readFile(file, "utf8")).resolves.toBe(editedSource);
+      if (!edited?.modules[0]) {
+        throw new Error("Expected the edited module to remain available for recovery");
+      }
+      const originalChecksum = edited.modules[0].state_checksum;
+      await writeProgress(root, { ...edited, active_course_path: "other-course.course.yaml" });
+      const afterUnrelatedWrite = await readProgress(root);
+      if (!afterUnrelatedWrite) {
+        throw new Error("Expected progress state to remain available");
+      }
+      expect(afterUnrelatedWrite?.modules[0]?.status).toBe("invalidated");
+      expect(afterUnrelatedWrite?.modules[0]?.state_checksum).toBe(originalChecksum);
+      expect(renderDagStatus(afterUnrelatedWrite)).toContain("speclearn verify <module>");
+
+      const legacySource = `${JSON.stringify({
+        active_course_id: "typescript-basics",
+        modules: [{ id: "legacy", status: "available" }],
+      })}\n`;
+      await writeFile(file, legacySource, "utf8");
+
+      const legacy = await readProgress(root);
+      expect(legacy?.modules[0]?.status).toBe("invalidated");
+      await expect(readFile(file, "utf8")).resolves.toBe(legacySource);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

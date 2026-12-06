@@ -6,15 +6,19 @@ Anti-tampering verification ensures test files are locked and unchanged before l
 ## Requirements
 
 ### Requirement: Test file locking
-SpecLearn SHALL compute and store hashes for a module's declared `verification.test_files` when tests are locked or the module starts, providing tamper-proof test verification.
+SpecLearn SHALL compute and store hashes for a module's declared `verification.test_files` as part of the `speclearn verify` workflow, providing tamper-proof test verification without requiring a separate state-writing command.
 
-#### Scenario: Lock tests command is run
-- **WHEN** the user runs `speclearn lock-tests [module-id]`
-- **THEN** the CLI SHALL hash every declared test file and SHALL store the hashes in progress state
+#### Scenario: Verification starts without a test snapshot
+- **WHEN** the learner runs `speclearn verify <module>` for a module whose test files have not been snapshotted
+- **THEN** the verifier SHALL snapshot the declared test files as part of that command and SHALL proceed with verification using the snapshot
+
+#### Scenario: Test files are snapshotted during verification
+- **WHEN** the learner starts verification for a module whose test files have not been snapshotted
+- **THEN** the verifier SHALL hash every declared test file and SHALL store the hashes in progress state as part of the verification workflow
 
 #### Scenario: Test file is missing or empty
 - **WHEN** a declared test file is missing or contains no assertion-bearing content
-- **THEN** the CLI SHALL reject the lock operation and SHALL store no success hash for that file
+- **THEN** the CLI SHALL reject the snapshot and SHALL store no success hash for that file
 
 ### Requirement: Integrity validation before verification
 The verifier SHALL compare current test-file hashes with their locked values before accepting test success, ensuring tamper-proof test verification.
@@ -26,6 +30,38 @@ The verifier SHALL compare current test-file hashes with their locked values bef
 #### Scenario: Test file is deleted, emptied, or modified
 - **WHEN** a declared test file differs from its locked hash or cannot be read
 - **THEN** verification SHALL fail before module completion with a plain explanation that the test files appear to have changed
+
+### Requirement: Progress state checksum validation
+SpecLearn SHALL detect module progress entries that were changed without an authorized state transition by validating a deterministic checksum on each entry.
+
+#### Scenario: Module state is altered
+- **WHEN** a module's ID, status, state timestamp, or applicable verified test hash no longer matches its `state_checksum`
+- **THEN** `status`, `start`, and `verify` SHALL treat the module as invalidated and unverified
+- **AND** SHALL not trust its completion or allow it to satisfy prerequisites
+- **AND** SHALL direct the learner to `speclearn verify <module>` or `speclearn skip <module>`
+
+#### Scenario: Legacy state has no checksum
+- **WHEN** progress contains a module entry from an older format without `state_checksum`
+- **THEN** SpecLearn SHALL load the entry without replacing the file, report it as invalidated and unverified, and require verification or an explicit skip before trusting it
+
+#### Scenario: Authorized state transition restores integrity
+- **WHEN** the learner successfully verifies or explicitly skips an invalidated module
+- **THEN** SpecLearn SHALL write a new checksum for that authorized state and SHALL not restore any other module's unverified completion
+
+### Requirement: Initial test-failure evidence integrity
+SpecLearn SHALL accept `initial_failure_verified` only when it was recorded by a successful Initial Failing Test Check and remains covered by the module's valid state checksum.
+
+#### Scenario: Initial test-failure evidence is recorded
+- **WHEN** `speclearn verify <module> --baseline` launches the module feature-test command and receives a non-zero test exit code
+- **THEN** the CLI SHALL record `initial_failure_verified: true` and update that module's state checksum
+
+#### Scenario: Initial test-failure evidence is changed outside the CLI
+- **WHEN** a module's initial test-failure flag or other checksummed state is changed without a matching valid checksum
+- **THEN** normal verification SHALL reject the evidence and SHALL require the learner to rerun the Initial Failing Test Check
+
+#### Scenario: Completed module retains initial test-failure evidence
+- **WHEN** a module started under the initial test-failure policy is completed after the Initial Failing Test Check
+- **THEN** its checksum SHALL cover `initial_failure_verified: true` together with the other completed module integrity data
 
 ### Requirement: Deterministic verification signature
 Successful verification SHALL generate a deterministic signature from course ID, module ID, test command, and exit code 0 before unlocking dependent modules.

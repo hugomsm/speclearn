@@ -2,6 +2,7 @@ import { Command } from "commander";
 import * as clack from "@clack/prompts";
 import pc from "picocolors";
 import { fileURLToPath } from "node:url";
+import { setCourseIntro } from "./config.js";
 import {
   CourseSpecLoadError,
   formatCourseSpecIssues,
@@ -16,7 +17,7 @@ import {
 } from "./state/progress.js";
 import { startCourse, type StartOptions } from "./sandbox/start.js";
 import { skipModule } from "./sandbox/skip.js";
-import { lockModuleTests, verifyModule } from "./commands/verify.js";
+import { verifyAllModules, verifyInitialFailure, verifyModule } from "./commands/verify.js";
 
 export const VERSION = "0.1.0";
 
@@ -132,16 +133,45 @@ export function createCli(): Command {
     });
 
   program
+    .command("config")
+    .description("Manage SpecLearn preferences")
+    .command("set")
+    .description("Set a SpecLearn preference")
+    .argument("<setting>", "preference to set (course_intro)")
+    .argument("<value>", "course_intro mode: new-course, first-time, or never")
+    .action(async (setting: string, value: string) => {
+      try {
+        if (setting !== "course_intro") {
+          throw new Error("Unsupported setting. Supported setting: course_intro.");
+        }
+        const mode = await setCourseIntro(process.cwd(), value);
+        clack.outro(pc.green(`Set course_intro to ${mode}`));
+      } catch (error) {
+        clack.log.error(pc.red(error instanceof Error ? error.message : String(error)));
+        process.exitCode = 1;
+      }
+    });
+
+  program
     .command("start")
     .description("Start a COURSE-SPEC in sandbox or workspace mode")
     .argument("<course>", "path to a COURSE-SPEC Markdown or YAML file")
     .option("--workspace", "run in workspace mode — guide edits in real project files (overrides course setting)")
     .option("--sandbox", "run in sandbox mode — isolated branch or directory (overrides course setting)")
-    .action(async (coursePath: string, options: { workspace?: boolean; sandbox?: boolean }) => {
+    .option("--intro", "show the course introduction for this start")
+    .option("--no-intro", "skip the course introduction for this start")
+    .action(async (coursePath: string, options: {
+      workspace?: boolean;
+      sandbox?: boolean;
+      intro?: boolean;
+    }) => {
       try {
         const modeOverride: "sandbox" | "workspace" | undefined =
           options.workspace ? "workspace" : options.sandbox ? "sandbox" : undefined;
-        const startOptions: StartOptions = modeOverride ? { mode: modeOverride } : {};
+        const startOptions: StartOptions = {
+          ...(modeOverride ? { mode: modeOverride } : {}),
+          ...(options.intro !== undefined ? { intro: options.intro } : {}),
+        };
         const result = await startCourse(process.cwd(), coursePath, startOptions);
         const modeLabel = result.mode === "workspace" ? "workspace mode" : "sandbox";
         const location = result.mode === "workspace"
@@ -149,7 +179,11 @@ export function createCli(): Command {
           : result.sandbox.branch
             ? `branch ${result.sandbox.branch}`
             : `directory ${result.sandbox.path ?? ".speclearn/sandbox/"}`;
-        clack.outro(pc.green(`Started ${result.courseId} in ${location} [${modeLabel}]`));
+        clack.outro(
+          pc.green(
+            `Started ${result.courseId} in ${location} [${modeLabel}]\nCourse introduction: ${result.showCourseIntro ? "show" : "skip"}`,
+          ),
+        );
       } catch (error) {
         clack.log.error(pc.red(error instanceof Error ? error.message : String(error)));
         process.exitCode = 1;
@@ -158,12 +192,13 @@ export function createCli(): Command {
 
   program
     .command("skip")
-    .description("Mark demonstrated mastery for a module")
-    .argument("<module>", "module ID to mark as skipped_mastered")
-    .action(async (moduleId: string) => {
+    .description("Skip a module without marking it verified or completed")
+    .argument("<module>", "module ID to mark as skipped")
+    .option("--reason <text>", "record why you are skipping this module")
+    .action(async (moduleId: string, options: { reason?: string }) => {
       try {
-        await skipModule(process.cwd(), moduleId);
-        clack.outro(pc.green(`Marked ${moduleId} as skipped_mastered`));
+        await skipModule(process.cwd(), moduleId, options.reason);
+        clack.outro(pc.green(`Marked ${moduleId} as skipped, not verified or completed`));
       } catch (error) {
         clack.log.error(pc.red(error instanceof Error ? error.message : String(error)));
         process.exitCode = 1;
@@ -190,11 +225,64 @@ export function createCli(): Command {
 
   program
     .command("verify")
-    .description("Run your tests and record module completion if they pass")
+    .description("Run your tests or audit all completed modules")
     .argument("[module-id]", "module ID; defaults to the active module")
-    .action(async (moduleId?: string) => {
+    .option("--all", "re-run tests and integrity checks for completed modules in the active course")
+    .option("--baseline", "confirm module tests fail before implementation begins")
+    .action(async (moduleId: string | undefined, options: { all?: boolean; baseline?: boolean }) => {
       try {
+        if (options.all && options.baseline) {
+          throw new Error("Choose either --all or --baseline, not both.");
+        }
+        if (options.baseline) {
+          if (!moduleId) {
+            throw new Error("Provide a module ID for the Initial Failing Test Check.");
+          }
+          const result = await verifyInitialFailure(process.cwd(), moduleId);
+          if (result.outcome === "confirmed") {
+            clack.outro(pc.green(result.message));
+          } else {
+            clack.log.error(pc.red(result.message));
+            for (const error of result.integrityErrors) {
+              clack.log.message(pc.yellow(error));
+            }
+            if (result.stdout) console.log(result.stdout);
+            if (result.stderr) console.log(result.stderr);
+            process.exitCode = result.exitCode;
+          }
+          return;
+        }
+        if (options.all && moduleId) {
+          throw new Error("Do not provide a module ID with --all.");
+        }
+        if (options.all) {
+          const result = await verifyAllModules(process.cwd());
+          for (const module of result.modules) {
+            if (module.status === "completed") {
+              clack.log.success(`${module.moduleId}: completed and audit passed`);
+            } else if (module.status === "skipped") {
+              clack.log.message(`${module.moduleId}: skipped (not audited)`);
+            } else {
+              clack.log.error(
+                `${module.moduleId}: invalidated${module.reason ? ` — ${module.reason}` : ""}`,
+              );
+            }
+          }
+          clack.outro(
+            result.exitCode === 0
+              ? pc.green(`Course audit complete: ${result.courseId}`)
+              : pc.red(`Course audit failed: ${result.courseId}`),
+          );
+          if (result.exitCode !== 0) process.exitCode = result.exitCode;
+          return;
+        }
+
         const result = await verifyModule(process.cwd(), moduleId);
+        if (result.preconditionError) {
+          clack.log.error(pc.red(result.preconditionError));
+          process.exitCode = 1;
+          return;
+        }
         if (result.integrityErrors.length > 0) {
           clack.log.error(pc.red("Test files have changed — verification stopped"));
           for (const error of result.integrityErrors) {
@@ -218,20 +306,6 @@ export function createCli(): Command {
       }
     });
 
-  program
-    .command("lock-tests")
-    .description("Snapshot test files so tampering is caught during verification")
-    .argument("[module-id]", "module ID; defaults to the active module")
-    .action(async (moduleId?: string) => {
-      try {
-        const result = await lockModuleTests(process.cwd(), moduleId);
-        clack.outro(pc.green(`Locked test files for ${result.moduleId}`));
-      } catch (error) {
-        clack.log.error(pc.red(error instanceof Error ? error.message : String(error)));
-        process.exitCode = 1;
-      }
-    });
-
   return program;
 }
 
@@ -242,6 +316,17 @@ export function renderBanner(): void {
 }
 
 export async function main(argv: string[] = process.argv): Promise<void> {
+  const startIndex = argv.indexOf("start");
+  if (
+    startIndex >= 0 &&
+    argv.slice(startIndex + 1).includes("--intro") &&
+    argv.slice(startIndex + 1).includes("--no-intro")
+  ) {
+    clack.log.error(pc.red("Choose either --intro or --no-intro, not both."));
+    process.exitCode = 1;
+    return;
+  }
+
   const program = createCli();
 
   if (argv.length <= 2) {

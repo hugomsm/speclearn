@@ -57,18 +57,20 @@ When `harness_rules.socratic_mode: true` is set in a course spec, the agent is c
 | **When stuck** | Gives away the complete answer | Escalates hints in 3 tiers: conceptual question → architectural pointer → partial stub |
 | **Wrong approach detected** | Silently fixes it or accepts it | Poses a guiding question that exposes the flaw |
 | **Verification failure** | Diagnoses and patches the code | Analyzes `stdout`/`stderr` and asks exactly one diagnostic question without editing code |
-| **Concept explanation** | Delivers a long lecture | Runs interactive micro-examples (≤15 lines) in `.speclearn/scratchpad/` with an understanding check |
+| **Concept explanation** | Delivers a long lecture | Runs interactive micro-examples (≤8 lines) in `.speclearn/scratchpad/` with an understanding check |
 | **Module completion** | At the developer's request | Only after deterministic test execution exits `0` with tamper-proof test verification |
 
 ### Socratic Pacing & Hint Escalation in `/slx:start`
 
 When you begin or work through a module:
-1. **One Question at a Time**: The mentor asks a single focused question and waits for your response before scaffolding further.
-2. **Gradual Hint Escalation**:
+1. **Initial Failing Test Check**: Before implementation, `/slx:start` runs `speclearn verify <module> --baseline`. The check uses the module's feature-test command; in workspace mode, keep it separate from the broader `regression_command`.
+2. **Strengthen Tests That Already Pass**: If the tests pass before code is written, the mentor stops implementation and says, “Test suite already passes with no code written—strengthen test assertions before starting.” Strengthen assertions against business rules and edge cases, then rerun the check.
+3. **One Question at a Time**: The mentor asks a single focused question and waits for your response before scaffolding further.
+4. **Gradual Hint Escalation**:
    - *Tier 1 (Conceptual)*: Explores domain rules, invariants, and edge cases.
    - *Tier 2 (Architectural)*: Points to relevant contracts, function signatures, or test files.
    - *Tier 3 (Scaffolding)*: Introduces runnable `# TODO(speclearn)` stubs or failing tests—never working solutions.
-3. **Refusal of Solution Spoilers**: If you ask the mentor to write the code for you, it redirects you back to the active problem so you build genuine muscle memory.
+5. **Refusal of Solution Spoilers**: If you ask the mentor to write the code for you, it redirects you back to the active problem so you build genuine muscle memory. During an active module, agent-authored code is limited to eight lines per response, except interface/type signatures; full module solutions and production files are not provided.
 
 ### The Socratic loop in `/slx:explain`
 
@@ -76,7 +78,7 @@ The `/slx:explain` command activates an isolated learning scratchpad:
 
 1. The agent pauses the active lab and opens a minimal file strictly under `.speclearn/scratchpad/` (never touching production or target files).
 2. It prompts you first—asking what you expect a pattern or construct to do—before introducing theory.
-3. It demonstrates the concept through runnable micro-examples (≤15 lines), letting you experiment.
+3. It demonstrates the concept through runnable micro-examples (≤8 lines), letting you experiment.
 4. Before concluding, it asks a check-for-understanding question to confirm the insight, then smoothly returns you to the active lab.
 
 ### Disabling Socratic mode
@@ -85,9 +87,10 @@ Socratic mode is **enabled by default** (`socratic_mode: true`) in every course 
 
 ```yaml
 harness_rules:
-  socratic_mode: false         # agent may provide full implementations
-  allow_full_code_spoiler: true
+  socratic_mode: false         # disables Socratic pacing only; code-output guardrails still apply
 ```
+
+Full module solutions and full production files remain out of bounds even when Socratic pacing is disabled or the learner asks for the complete implementation.
 
 > [!NOTE]
 > Even with `socratic_mode: false`, the **verification checkpoint is never bypassed**: the agent still cannot mark a module as completed without the CLI's tamper-proof test verification check passing. The Socratic constraint governs *how* the agent teaches, not *how* completion is validated.
@@ -264,6 +267,8 @@ This is the right choice for:
 - Running a team-shared course where each developer practices independently
 - Exploring patterns before applying them to your real codebase
 
+Before implementation in either delivery mode, run `npx speclearn verify <module-id> --baseline`. It runs only that module's `test_command`. In workspace mode, make sure this command targets the module's feature tests or cases; keep the existing regression suite in `regression_command`. If tests pass before code is written, strengthen the feature-test assertions and repeat the check. A command that cannot launch is an error, not confirmation that the tests fail.
+
 ### Workspace mode — guided real-feature delivery
 
 The agent guides edits **directly inside your repository's real files** while still acting as a Socratic mentor. It won't write the full implementation for you — it coaches you through building a real feature step by step, keeping the git diff PR-ready.
@@ -311,10 +316,26 @@ SpecLearn is a deterministic, zero-LLM CLI compiler and test runner.
 | `speclearn init` | Initialize SpecLearn configuration and agent adapters in current repo |
 | `speclearn validate <path>` | Validate a `.course.md` or `.course.yaml` against COURSE-SPEC standard |
 | `speclearn status` | Show current course progress bar, module tree statuses, and scores |
-| `speclearn start <module-id>` | Activate a course module and initialize concept scratchpads |
-| `speclearn verify [module-id]` | Run your tests and record completion with tamper-proof verification |
-| `speclearn lock-tests [module-id]` | Snapshot test files so tampering is caught during verification |
-| `speclearn skip <module-id>` | Skip a module and record reason in progress state |
+| `speclearn start <course> [--intro\|--no-intro]` | Activate a course and report whether `/slx:start` should show its introduction |
+| `speclearn config set course_intro <mode>` | Set the course introduction preference |
+| `speclearn verify <module-id> --baseline` | Confirm the module's feature tests fail before implementation begins |
+| `speclearn verify [module-id]` | Run checks and record successful completion after a valid initial test-failure check |
+| `speclearn verify --all` | Re-run tests and integrity checks for every completed module in the active course |
+| `speclearn skip <module-id> [--reason <text>]` | Explicitly bypass a module, recording it as skipped rather than verified or completed |
+
+`speclearn verify --all` leaves skipped modules untouched, reports completed, skipped, and invalidated outcomes separately, and exits with a non-zero status if an audited module fails. A missing or mismatched progress checksum marks that module invalidated; recover it with `speclearn verify <module-id>` or, if you intentionally want to bypass it, `speclearn skip <module-id>`. Skipping should only happen after the learner explicitly asks for it. Never read or edit `.speclearn/state/` directly; use the SpecLearn CLI for progress and verification.
+
+Course introductions are concise, approximately 8–12-line briefings shown by `/slx:start` before the first diagnostic question. They include the course goal and complete module roadmap, explain the question-led mentoring approach, and point to `/slx:explain`, `/slx:verify`, and the explicit skip workflow. Resuming a course skips the briefing. The CLI prints `Course introduction: show` or `skip` for the agent to follow.
+
+The preference is stored in `.speclearn/config.json` as `course_intro`. It defaults to `new-course` (show once when starting each course for the first time); `first-time` shows only for the repository's first course; `never` disables introductions. Change it with:
+
+```bash
+speclearn config set course_intro new-course
+speclearn config set course_intro first-time
+speclearn config set course_intro never
+```
+
+Use `speclearn start <course> --intro` or `--no-intro` to show or suppress the introduction for one start without changing the saved preference.
 
 ---
 

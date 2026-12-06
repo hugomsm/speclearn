@@ -2,6 +2,7 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBuiltInAdapterRegistry } from "../adapters/index.js";
+import { ensureProjectConfig } from "../config.js";
 
 const COURSE_SCHEMA_FILE = "course-spec.v1.schema.json";
 
@@ -40,6 +41,7 @@ export async function initializeWorkspace(options: InitOptions): Promise<void> {
     mkdir(join(root, ".speclearn", "scratchpad"), { recursive: true }),
   ]);
   await writeFile(join(root, ".speclearn", COURSE_SCHEMA_FILE), courseSchema, "utf8");
+  await ensureProjectConfig(root);
 
   const configPath = join(root, ".speclearn", "config.yaml");
   try {

@@ -91,7 +91,7 @@ The `/slx:start` skill SHALL guide learning through measurement, planning, scaff
 - **THEN** the agent SHALL refuse the direct solution request and SHALL redirect the learner to active TODO markers, business rules and edge cases, or test diagnostics
 
 ### Requirement: Explain skill workflow
-The `/slx:explain [concept]` skill SHALL pause the project lab and teach a concept in an isolated scratchpad before returning.
+The `/slx:explain [concept]` skill SHALL pause the project lab and teach a concept in an isolated scratchpad before returning, limiting code examples to eight lines.
 
 #### Scenario: Scratchpad example is requested
 - **WHEN** the student invokes `/slx:explain` with a concept
@@ -101,7 +101,7 @@ The `/slx:explain [concept]` skill SHALL pause the project lab and teach a conce
 
 #### Scenario: Micro-example Socratic iteration
 - **WHEN** explaining a concept
-- **THEN** the skill SHALL demonstrate the idea using short, interactive micro-examples instead of long lecture text
+- **THEN** the skill SHALL demonstrate the idea using short, interactive code examples of no more than eight lines instead of long lecture text
 - **AND** SHALL pose a check-for-understanding question before concluding the explanation
 
 #### Scenario: Scratchpad concept is understood
@@ -134,3 +134,74 @@ The `/slx:verify` skill SHALL invoke deterministic verification and SHALL provid
 - **WHEN** a module defines `regression_command` and targeted feature tests pass with tamper-proof verification
 - **THEN** verification SHALL run the regression command before marking the module completed
 - **AND** SHALL report regression failure without advancing the learning path if the regression command fails
+
+### Requirement: Progress-state access and learner-directed skips
+Every `/slx:*` skill SHALL prohibit direct reads or writes of `.speclearn/state/` and restrict module progress changes to the supported CLI.
+
+#### Scenario: Skill needs progress information
+- **WHEN** an agent skill needs to inspect or change learning progress
+- **THEN** it SHALL use the supported SpecLearn CLI and SHALL NOT read or write files under `.speclearn/state/` directly
+- **AND** it MAY use `speclearn init` or `speclearn start` for workspace and course setup
+
+#### Scenario: Learner explicitly asks to skip modules
+- **WHEN** the learner explicitly asks to skip one or more modules
+- **THEN** the agent SHALL confirm the requested modules before running `speclearn skip` for each one
+- **AND** SHALL explain that each module will be recorded as `skipped`, not verified or completed
+
+#### Scenario: Learner has not asked to skip
+- **WHEN** the learner has not explicitly asked to skip a module
+- **THEN** the agent SHALL NOT initiate a skip, even if a diagnostic suggests mastery
+
+### Requirement: Course-wide audit skill guidance
+The `/slx:verify` skill SHALL offer the course-wide audit command when the learner requests re-verification of completed work.
+
+#### Scenario: Learner requests an audit
+- **WHEN** the learner requests an audit or re-verification of all completed modules
+- **THEN** the agent SHALL run `speclearn verify --all` and explain the reported completed, skipped, and invalidated outcomes without editing progress state directly
+
+### Requirement: Initial Failing Test Check before implementation
+The `/slx:start` skill SHALL confirm that a newly started module's feature tests fail before guiding implementation.
+
+#### Scenario: Module tests are checked before implementation
+- **WHEN** a learner begins a module before implementation
+- **THEN** `/slx:start` SHALL run `speclearn verify <module> --baseline` and SHALL not guide implementation until the CLI confirms the tests fail before implementation begins
+
+#### Scenario: Tests already pass before implementation
+- **WHEN** the module's feature tests pass before any implementation code is written
+- **THEN** the agent SHALL tell the learner to strengthen test assertions before starting
+- **AND** SHALL guide the learner to strengthen assertions against the module's business rules and edge cases during course or module scaffolding
+- **AND** SHALL rerun the check before permitting implementation
+
+#### Scenario: Workspace check is isolated
+- **WHEN** a module runs in workspace mode with existing regression tests
+- **THEN** the agent SHALL scope the check to the module's feature-test command or cases and SHALL not use unrelated passing regression tests as evidence
+
+### Requirement: Strict Socratic code-output boundary
+Every core skill SHALL keep learner-authored module implementation under the learner's control and limit agent-authored code output during an active module to eight lines per response or interface/type signatures.
+
+#### Scenario: Learner requests a complete implementation
+- **WHEN** the learner asks the agent to write a complete module solution or full production file
+- **THEN** the agent SHALL decline, offer a progressive hint or a short scratchpad example, and SHALL not output the implementation
+
+#### Scenario: Learner already knows the module
+- **WHEN** the learner says they already master the topic and explicitly asks to move on
+- **THEN** the agent MAY remind them that they can request `speclearn skip <module>` and SHALL follow the explicit confirmation rules for skipping
+
+### Requirement: First-course introduction briefing
+The `/slx:start` skill SHALL show a concise course introduction before its first Socratic diagnostic when the CLI indicates that an introduction is due.
+
+#### Scenario: Introduction is due for a new course
+- **WHEN** a learner starts a course and the resolved introduction setting requests a briefing
+- **THEN** `/slx:start` SHALL present an approximately 8–12-line welcome before asking its first diagnostic question
+- **AND** SHALL summarize the course goal and list every module in its learning path
+- **AND** SHALL explain that the mentor uses questions and progressive hints instead of writing the full solution upfront
+- **AND** SHALL include a quick guide to `/slx:explain`, `/slx:verify`, and `speclearn skip <module>`
+- **AND** SHALL include one short tip that `course_intro: "never"` in `.speclearn/config.json` disables future introductions
+
+#### Scenario: Learner resumes a course
+- **WHEN** the learner resumes a course whose introduction has already been presented
+- **THEN** `/slx:start` SHALL skip the briefing and continue directly to the active module session
+
+#### Scenario: Introduction is explicitly overridden
+- **WHEN** the learner invokes `/slx:start` with `--intro` or `--no-intro`
+- **THEN** the skill SHALL pass the override to the CLI and follow the CLI's resolved show-or-skip decision

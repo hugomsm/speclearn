@@ -1,14 +1,24 @@
 import { loadSpec } from "../parser/load-spec.js";
-import { readProgress, writeProgress, type ProgressState } from "../state/progress.js";
+import { readProjectConfig, type CourseIntroMode } from "../config.js";
+import {
+  readProgress,
+  reconcilePrerequisiteAvailability,
+  writeProgress,
+  type ProgressState,
+} from "../state/progress.js";
 import { createLearningBranch, createSandboxDirectory, inspectGitStatus } from "./sandbox.js";
 
 export interface StartOptions {
   /** Override the delivery mode for this session without mutating the course file. */
   mode?: "sandbox" | "workspace" | undefined;
+  /** Override the saved course-introduction preference for this start only. */
+  intro?: boolean | undefined;
 }
 
 export interface StartResult {
   courseId: string;
+  courseStart: { isNewCourse: boolean; isFirstCourse: boolean };
+  showCourseIntro: boolean;
   mode: "sandbox" | "workspace";
   sandbox: { branch?: string; path?: string };
   progress: ProgressState;
@@ -22,6 +32,7 @@ export async function startCourse(
   const course = await loadSpec(coursePath);
   // Effective mode: CLI flag > course declaration > default sandbox
   const effectiveMode: "sandbox" | "workspace" = options.mode ?? course.mode ?? "sandbox";
+  const config = await readProjectConfig(projectRoot);
 
   let sandbox: { branch?: string; path?: string };
 
@@ -47,34 +58,55 @@ export async function startCourse(
   }
 
   const existing = await readProgress(projectRoot);
-  const modules = course.modules.map((module, index) => {
-    const previous = existing?.modules.find((item) => item.id === module.id);
-    const hasPrerequisite = module.prerequisites.every((prerequisite) =>
-      course.modules.some((candidate) => candidate.id === prerequisite) &&
-      (previous?.status === "skipped_mastered" || previous?.status === "completed" ||
-        existing?.modules.find((item) => item.id === prerequisite)?.status === "skipped_mastered" ||
-        existing?.modules.find((item) => item.id === prerequisite)?.status === "completed"),
-    );
-    const status = previous?.status ?? (index === 0 || module.prerequisites.length === 0 || hasPrerequisite
-      ? "available"
-      : "locked");
-    return {
+  const resumingCourse = existing?.active_course_id === course.id;
+  const startedCourseIds =
+    existing?.course_start_history?.started_course_ids ??
+    (existing?.active_course_id ? [existing.active_course_id] : []);
+  const isNewCourse = !startedCourseIds.includes(course.id);
+  const previousFirstCourseId =
+    existing?.course_start_history?.first_course_id ?? existing?.active_course_id ?? null;
+  const isFirstCourse = previousFirstCourseId === null && isNewCourse;
+  const introMode: CourseIntroMode = config.course_intro ?? "new-course";
+  const configuredIntro =
+    introMode === "new-course"
+      ? isNewCourse
+      : introMode === "first-time"
+        ? isFirstCourse
+        : false;
+  const showCourseIntro = options.intro ?? configuredIntro;
+  const courseStartHistory = {
+    first_course_id: previousFirstCourseId ?? course.id,
+    started_course_ids: [...new Set([...startedCourseIds, course.id])],
+  };
+  const modules = course.modules.map((module) => {
+    const previous = resumingCourse
+      ? existing.modules.find((item) => item.id === module.id)
+      : undefined;
+    return previous ?? {
       id: module.id,
-      status,
-      ...(previous?.test_file_sha256 ? { test_file_sha256: previous.test_file_sha256 } : {}),
-      ...(previous?.completed_at ? { completed_at: previous.completed_at } : {}),
+      status: module.prerequisites.length === 0 ? "available" as const : "locked" as const,
+      initial_failure_verified: false,
     };
   });
 
   const progress: ProgressState = {
     active_course_id: course.id,
     active_course_path: coursePath,
+    course_intro_due: showCourseIntro,
+    course_start_history: courseStartHistory,
     // Persist session mode override only if it differs from the course default
     ...(options.mode !== undefined ? { mode: effectiveMode } : {}),
     sandbox,
-    modules,
+    modules: reconcilePrerequisiteAvailability(course.modules, modules),
   };
   await writeProgress(projectRoot, progress);
 
-  return { courseId: course.id, mode: effectiveMode, sandbox, progress };
+  return {
+    courseId: course.id,
+    courseStart: { isNewCourse, isFirstCourse },
+    showCourseIntro,
+    mode: effectiveMode,
+    sandbox,
+    progress,
+  };
 }

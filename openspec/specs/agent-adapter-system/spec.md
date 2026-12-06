@@ -77,3 +77,52 @@ All adapter-generated prompt files SHALL use the same terminology and voice so t
 #### Scenario: Framework terms are preserved
 - **WHEN** any adapter generates command files
 - **THEN** `Spec-Driven Learning (SDL)` and `COURSE-SPEC` SHALL appear unchanged as immutable framework terms
+
+### Requirement: Progress-state and explicit-skip guardrails
+Every built-in adapter SHALL generate shared guardrails that prohibit coding agents from directly reading or writing `.speclearn/state/` and restrict module progress changes to the supported CLI.
+
+#### Scenario: Adapter instructions are generated
+- **WHEN** an adapter generates `/slx:*` skills or managed guardrails
+- **THEN** its output SHALL prohibit direct reads and writes under `.speclearn/state/`
+- **AND** SHALL direct module completion and verification-evidence changes through `speclearn verify`
+- **AND** SHALL direct skip transitions through `speclearn skip`
+- **AND** MAY direct workspace and course setup through `speclearn init` and `speclearn start`
+
+#### Scenario: Learner requests a skip through an adapter
+- **WHEN** a learner explicitly asks an agent to skip one or more modules
+- **THEN** the generated instructions SHALL require confirmation for each requested module before running `speclearn skip`
+- **AND** SHALL explain that each module will be recorded as skipped, not verified or completed
+
+#### Scenario: Guardrails reach every built-in harness
+- **WHEN** Claude Code, GitHub Copilot, Cursor, Antigravity, or Generic Agent output is generated
+- **THEN** state-access and skip-confirmation guardrails SHALL appear in the generated `/slx:start` guidance and managed or consolidated instructions
+
+### Requirement: Initial test check and code-output guardrails across adapters
+Every built-in adapter SHALL generate consistent initial test-check guidance and strict code-output instructions in its `/slx:*` experiences and managed guidance.
+
+#### Scenario: Initial test check guidance is generated
+- **WHEN** an adapter generates `/slx:propose` or `/slx:start` guidance
+- **THEN** the output SHALL require `speclearn verify <module> --baseline` before implementation and explain that it confirms module tests fail before implementation begins
+- **AND** SHALL tell the learner to strengthen assertions when tests already pass before code is written
+
+#### Scenario: Code-output limits are generated
+- **WHEN** an adapter generates `/slx:start` or `/slx:explain` guidance
+- **THEN** the output SHALL prohibit complete module solutions and full production files
+- **AND** SHALL limit active-module code output to eight lines per response or interface/type signatures
+- **AND** SHALL confine walkthrough examples to `.speclearn/scratchpad/`
+
+#### Scenario: All built-in adapters receive the same guardrails
+- **WHEN** Claude Code, GitHub Copilot, Cursor, Antigravity, or Generic Agent output is generated
+- **THEN** the initial test-check and code-output guardrails SHALL appear in generated skills or consolidated adapter rules
+
+### Requirement: Course introduction guidance across adapters
+Every built-in adapter SHALL generate `/slx:start` guidance that follows the resolved course introduction decision.
+
+#### Scenario: Adapter generates start guidance
+- **WHEN** an adapter generates its `/slx:start` experience
+- **THEN** the output SHALL describe the concise course briefing, its required content, and when to skip it
+- **AND** SHALL explain how `--intro` and `--no-intro` override the saved preference for one start
+
+#### Scenario: All built-in adapters are generated
+- **WHEN** Claude Code, GitHub Copilot, Cursor, Antigravity, or Generic Agent output is generated
+- **THEN** each adapter's `/slx:start` experience SHALL include the same course introduction behavior and configuration guidance

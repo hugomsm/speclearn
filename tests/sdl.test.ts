@@ -18,7 +18,7 @@ describe("Core SDL skills", () => {
       expect(template).toContain("Universal Language Mirroring");
       const lineCount = template.trim().split("\n").length;
       expect(lineCount).toBeGreaterThanOrEqual(30);
-      expect(lineCount).toBeLessThanOrEqual(55);
+      expect(lineCount).toBeLessThanOrEqual(80);
     }
 
     expect(SLX_COMMAND_TEMPLATES.propose).toContain("no more than three");
@@ -30,8 +30,23 @@ describe("Core SDL skills", () => {
     expect(SLX_COMMAND_TEMPLATES.propose).toContain("rerun validation");
     expect(SLX_COMMAND_TEMPLATES.propose).toContain("sandbox");
     expect(SLX_COMMAND_TEMPLATES.propose).toContain("workspace");
+    expect(SLX_COMMAND_TEMPLATES.propose).toContain("verify <module> --baseline");
+    expect(SLX_COMMAND_TEMPLATES.propose).toContain("module's feature tests");
+    expect(SLX_COMMAND_TEMPLATES.propose).toContain("strengthen test assertions");
 
     expect(SLX_COMMAND_TEMPLATES.start).toContain("three-minute diagnostic");
+    expect(SLX_COMMAND_TEMPLATES.start).toContain("Course Introduction");
+    expect(SLX_COMMAND_TEMPLATES.start).toContain("8–12 short lines");
+    expect(SLX_COMMAND_TEMPLATES.start).toContain("Course introduction: show|skip");
+    expect(SLX_COMMAND_TEMPLATES.start).toContain("course_intro: \"never\"");
+    expect(SLX_COMMAND_TEMPLATES.start).toContain("npx speclearn start <course>");
+    expect(SLX_COMMAND_TEMPLATES.start).toContain("--no-intro");
+    expect(SLX_COMMAND_TEMPLATES.start).toContain("Initial Failing Test Check");
+    expect(SLX_COMMAND_TEMPLATES.start).toContain("Confirmed module tests fail before implementation begins");
+    expect(SLX_COMMAND_TEMPLATES.start).toContain("Test suite already passes with no code written");
+    expect(SLX_COMMAND_TEMPLATES.start).toContain("In sandbox mode");
+    expect(SLX_COMMAND_TEMPLATES.start).toContain("In workspace mode");
+    expect(SLX_COMMAND_TEMPLATES.start).toContain("never use the broader `regression_command`");
     expect(SLX_COMMAND_TEMPLATES.start).toContain("# TODO(speclearn)");
     expect(SLX_COMMAND_TEMPLATES.start).toContain("workspace");
     expect(SLX_COMMAND_TEMPLATES.start).toContain("target_files");
@@ -55,6 +70,7 @@ describe("Core SDL skills", () => {
     expect(guardrails).toContain("Only a passing verification run");
     expect(guardrails).toContain(".speclearn/scratchpad/");
     expect(guardrails).toContain("complete solution code");
+    expect(guardrails).toContain("Never read or write files under `.speclearn/state/` directly");
   });
 
   it("creates isolated scratchpad examples without touching production files", async () => {
@@ -94,11 +110,40 @@ describe("Core SDL skills", () => {
 
   it("marks mastery skips without marking skipped modules completed", async () => {
     const root = await mkdtemp(join(tmpdir(), "speclearn-skip-"));
+    const coursePath = join(root, "skip-course.course.yaml");
+    const skipCourse = `schema_version: "1.0"
+id: typescript-basics
+title: TypeScript Basics
+author: SpecLearn Team
+tier: official
+level: beginner
+estimated_hours: 1
+mode: workspace
+modules:
+  - id: types
+    title: Types
+    prerequisites: []
+    universal_concepts: [Types]
+    arch_context: [TypeScript]
+    verification:
+      test_command: node -e "process.exit(0)"
+      rubric_checks: [Uses types]
+  - id: generics
+    title: Generics
+    prerequisites: [types]
+    universal_concepts: [Generics]
+    arch_context: [TypeScript]
+    verification:
+      test_command: node -e "process.exit(0)"
+      rubric_checks: [Uses generics]
+`;
 
     try {
+      await writeFile(coursePath, skipCourse, "utf8");
       await createEmptyProgress(root);
       await writeProgress(root, {
         active_course_id: "typescript-basics",
+        active_course_path: coursePath,
         sandbox: { path: ".speclearn/sandbox/typescript-basics" },
         modules: [
           { id: "types", status: "available" },
@@ -108,8 +153,9 @@ describe("Core SDL skills", () => {
 
       await skipModule(root, "types");
       const state = await readProgress(root);
-      expect(state?.modules.find((module) => module.id === "types")?.status).toBe("skipped_mastered");
+      expect(state?.modules.find((module) => module.id === "types")?.status).toBe("skipped");
       expect(state?.modules.find((module) => module.id === "types")?.status).not.toBe("completed");
+      expect(state?.modules.find((module) => module.id === "generics")?.status).toBe("available");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
