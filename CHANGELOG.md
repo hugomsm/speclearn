@@ -1,5 +1,18 @@
 # speclearn
 
+## 0.6.0
+
+### Minor Changes
+
+- 5a4cc04: Support independent progress for concurrent courses, course-specific sandboxes, collision checks, and optional worktree isolation.
+- 5a4cc04: Add safe local and remote COURSE-SPEC installation with `speclearn add` and progress-aware course discovery with `speclearn list`.
+- 2f8553d: Add evidence-based learning recap notes with configurable post-verification summaries, plus COURSE-SPEC linting with CI-friendly diagnostics and optional isolated test checks.
+- 2f8553d: Add checksummed progress integrity and audited skips, initial test-failure checks and stricter Socratic code-output limits, and configurable course introduction briefings.
+
+### Patch Changes
+
+- 2f8553d: Refining skill templates
+
 ## 0.5.0
 
 ### Minor Changes
