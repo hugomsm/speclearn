@@ -28,6 +28,11 @@ describe("Core SDL skills", () => {
     expect(SLX_COMMAND_TEMPLATES.propose).toContain("test_command");
     expect(SLX_COMMAND_TEMPLATES.propose).toContain("Do not invent project architecture");
     expect(SLX_COMMAND_TEMPLATES.propose).toContain("rerun validation");
+    expect(SLX_COMMAND_TEMPLATES.propose).toContain("Lint the Exact Course File");
+    expect(SLX_COMMAND_TEMPLATES.propose).toContain('speclearn lint "<path>"');
+    expect(SLX_COMMAND_TEMPLATES.propose).toContain("correct the COURSE-SPEC or its real project references");
+    expect(SLX_COMMAND_TEMPLATES.propose).toContain("Do not pass `--check-tests` unless the learner explicitly requests");
+    expect(SLX_COMMAND_TEMPLATES.propose).toContain("remaining warnings");
     expect(SLX_COMMAND_TEMPLATES.propose).toContain("sandbox");
     expect(SLX_COMMAND_TEMPLATES.propose).toContain("workspace");
     expect(SLX_COMMAND_TEMPLATES.propose).toContain("verify <module> --baseline");
@@ -62,6 +67,16 @@ describe("Core SDL skills", () => {
     expect(SLX_COMMAND_TEMPLATES.verify).toContain("regression_command");
     expect(SLX_COMMAND_TEMPLATES.verify).toContain("diagnostic question");
     expect(SLX_COMMAND_TEMPLATES.verify).toContain("consolidation question");
+    expect(SLX_COMMAND_TEMPLATES.verify).toContain("After a successful verification");
+    expect(SLX_COMMAND_TEMPLATES.verify).toContain("missing value as enabled");
+    expect(SLX_COMMAND_TEMPLATES.verify).toContain("When disabled");
+    expect(SLX_COMMAND_TEMPLATES.verify).toContain("failed verification");
+    expect(SLX_COMMAND_TEMPLATES.recap).toContain("Core Problem & Concept");
+    expect(SLX_COMMAND_TEMPLATES.recap).toContain("Architectural & Implementation Decisions");
+    expect(SLX_COMMAND_TEMPLATES.recap).toContain("Pitfalls & Edge Cases Avoided");
+    expect(SLX_COMMAND_TEMPLATES.recap).toContain("stable section per module ID");
+    expect(SLX_COMMAND_TEMPLATES.recap).toContain("Never inspect `.speclearn/state/` directly");
+    expect(SLX_COMMAND_TEMPLATES.recap).toContain("speclearn status");
   });
 
   it("includes the shared language and verification guardrails", () => {

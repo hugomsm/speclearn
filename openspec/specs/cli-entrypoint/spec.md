@@ -195,6 +195,65 @@ Every CLI subcommand SHALL provide a clear, concise description that uses plain,
 - **THEN** every command description SHALL use plain language that describes what the command does for the user, avoiding unnecessary academic or infrastructure-heavy jargon
 
 #### Scenario: Spinner and progress messages
-
 - **WHEN** the CLI runs an operation with a spinner or progress indicator
 - **THEN** status messages SHALL be written in plain, conversational language (e.g., "Setting up skills and guardrails..." rather than "Bootstrapping agent skills and guardrails...")
+
+### Requirement: Recap configuration command
+The CLI SHALL let learners configure automatic recap generation and whether notes are tracked by Git.
+
+#### Scenario: Automatic recap setting is changed
+- **WHEN** the learner runs `speclearn config set auto_recap true` or `false`
+- **THEN** the CLI SHALL save the selected value in `.speclearn/config.json` and confirm the setting
+
+#### Scenario: Note tracking setting is changed
+- **WHEN** the learner runs `speclearn config set track_notes true` or `false`
+- **THEN** the CLI SHALL save the selected value in `.speclearn/config.json`
+- **AND** SHALL synchronize the managed `.speclearn/notes/` Git ignore entry with the selected value
+- **AND** SHALL confirm the setting
+
+#### Scenario: An unsupported recap setting value is supplied
+- **WHEN** the learner supplies a value other than `true` or `false`
+- **THEN** the CLI SHALL report the accepted values and SHALL leave configuration unchanged
+
+### Requirement: Course notes command
+The CLI SHALL provide `speclearn notes [course-id]` to display saved Markdown notes without modifying them.
+
+#### Scenario: Notes are requested for the active course
+- **WHEN** the learner runs `speclearn notes` and an active course is available
+- **THEN** the CLI SHALL print that course's notes as clean Markdown
+
+#### Scenario: Notes are requested for a specified course
+- **WHEN** the learner runs `speclearn notes <course-id>`
+- **THEN** the CLI SHALL print the specified course's notes as clean Markdown
+
+#### Scenario: Notes or active course are unavailable
+- **WHEN** the selected course has no notes, or no active course exists and no course ID was supplied
+- **THEN** the CLI SHALL report the issue and provide the expected notes path or instructions to specify a course
+
+### Requirement: COURSE-SPEC lint CLI command
+The CLI SHALL expose `speclearn lint [path|course-id]` with optional strict, JSON, and live-test-check modes.
+
+#### Scenario: Lint command help is requested
+- **WHEN** the learner runs `speclearn lint --help`
+- **THEN** the CLI SHALL describe the optional course path or ID and the `--strict`, `--json`, and `--check-tests` options
+
+#### Scenario: Lint command is run
+- **WHEN** the learner runs `speclearn lint` with a course selector or without one
+- **THEN** the CLI SHALL lint the selected course or all course files under `.speclearn/specs/` when no selector is supplied
+
+#### Scenario: Warnings are found
+- **WHEN** lint finds warnings but no errors and `--strict` is not set
+- **THEN** the command SHALL display the warnings and exit with code 0
+
+#### Scenario: Errors or strict warnings are found
+- **WHEN** lint finds errors or lint runs with `--strict` and finds any warning
+- **THEN** the command SHALL display diagnostics and exit with a non-zero code
+
+#### Scenario: Machine-readable output is requested
+- **WHEN** the learner supplies `--json`
+- **THEN** the CLI SHALL emit structured diagnostics without banners, spinners, or human-readable output mixed into the JSON
+
+#### Scenario: Live test checks are requested
+- **WHEN** the learner supplies `--check-tests`
+- **THEN** the CLI SHALL run the isolated initial test checks defined by the course lint capability
+- **AND** SHALL not run those declared test commands during ordinary static linting

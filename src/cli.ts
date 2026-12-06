@@ -2,13 +2,25 @@ import { Command } from "commander";
 import * as clack from "@clack/prompts";
 import pc from "picocolors";
 import { fileURLToPath } from "node:url";
-import { setCourseIntro } from "./config.js";
+import { setBooleanPreference, setCourseIntro } from "./config.js";
 import {
   CourseSpecLoadError,
   formatCourseSpecIssues,
   loadSpec,
 } from "./parser/load-spec.js";
-import { initializeWorkspace, parseAgentIds, detectWorkspaceAgents } from "./init/initialize.js";
+import {
+  initializeWorkspace,
+  parseAgentIds,
+  detectWorkspaceAgents,
+  syncNotesGitIgnore,
+} from "./init/initialize.js";
+import { readCourseNotes } from "./notes.js";
+import {
+  lintCourseFile,
+  resolveCourseSelector,
+} from "./lint/static.js";
+import { checkInitialFailures } from "./lint/live.js";
+import type { LintDiagnostic } from "./lint/types.js";
 import {
   createEmptyProgress,
   readProgress,
@@ -137,17 +149,137 @@ export function createCli(): Command {
     .description("Manage SpecLearn preferences")
     .command("set")
     .description("Set a SpecLearn preference")
-    .argument("<setting>", "preference to set (course_intro)")
-    .argument("<value>", "course_intro mode: new-course, first-time, or never")
+    .argument("<setting>", "preference to set (course_intro, auto_recap, track_notes)")
+    .argument("<value>", "course_intro mode (new-course, first-time, never) or true/false")
     .action(async (setting: string, value: string) => {
       try {
+        if (setting === "auto_recap" || setting === "track_notes") {
+          const enabled = await setBooleanPreference(process.cwd(), setting, value);
+          if (setting === "track_notes") {
+            await syncNotesGitIgnore(process.cwd(), enabled);
+          }
+          clack.outro(pc.green(`Set ${setting} to ${enabled}`));
+          return;
+        }
         if (setting !== "course_intro") {
-          throw new Error("Unsupported setting. Supported setting: course_intro.");
+          throw new Error("Unsupported setting. Supported settings: course_intro, auto_recap, track_notes.");
         }
         const mode = await setCourseIntro(process.cwd(), value);
         clack.outro(pc.green(`Set course_intro to ${mode}`));
       } catch (error) {
         clack.log.error(pc.red(error instanceof Error ? error.message : String(error)));
+        process.exitCode = 1;
+      }
+    });
+
+  program
+    .command("notes")
+    .description("Display saved learning notes for a course")
+    .argument("[course-id]", "course ID; defaults to the active course")
+    .action(async (courseId?: string) => {
+      try {
+        const result = await readCourseNotes(process.cwd(), courseId);
+        console.log(result.notes);
+      } catch (error) {
+        clack.log.error(pc.red(error instanceof Error ? error.message : String(error)));
+        process.exitCode = 1;
+      }
+    });
+
+  program
+    .command("lint")
+    .description("Check COURSE-SPEC files for structural and test-quality issues")
+    .argument("[path-or-course-id]", "course file path or ID; defaults to all local courses")
+    .option("--strict", "treat warnings as failures")
+    .option("--json", "emit machine-readable JSON")
+    .option("--check-tests", "run module test commands in disposable project copies")
+    .action(async (
+      selector: string | undefined,
+      options: { strict?: boolean; json?: boolean; checkTests?: boolean },
+    ) => {
+      try {
+        const selection = await resolveCourseSelector(process.cwd(), selector);
+        const results = await Promise.all(
+          selection.files.map((file) => lintCourseFile(process.cwd(), file)),
+        );
+        if (options.checkTests && !selection.error) {
+          for (const result of results) {
+            if (!result.courseId) continue;
+            const live = await checkInitialFailures(process.cwd(), result.courseFile);
+            result.baselineChecks = live.checks;
+            result.diagnostics.push(...live.diagnostics);
+          }
+        }
+        const diagnostics: LintDiagnostic[] = selection.error
+          ? [{
+              severity: "error",
+              rule: "lint.selector.invalid",
+              message: selection.error,
+              suggestion: "Provide one course path or ID that resolves to exactly one local course.",
+            }]
+          : results.flatMap((result) => result.diagnostics);
+        const errors = diagnostics.filter((entry) => entry.severity === "error").length;
+        const warnings = diagnostics.filter((entry) => entry.severity === "warning").length;
+        const exitCode = errors > 0 || (options.strict === true && warnings > 0) ? 1 : 0;
+
+        if (options.json) {
+          console.log(JSON.stringify({
+            courses: results,
+            diagnostics,
+            summary: { courses: results.length, errors, warnings },
+            exitCode,
+          }));
+        } else {
+          for (const result of results) {
+            clack.log.message(
+              `Linting ${result.courseFile}${result.courseId ? ` (${result.courseId})` : ""}`,
+            );
+            for (const check of result.baselineChecks ?? []) {
+              const label = check.status === "confirmed" ? pc.green(check.status) : pc.red(check.status);
+              clack.log.message(
+                `${label} ${check.module}: ${check.message}`,
+              );
+            }
+          }
+          for (const entry of diagnostics) {
+            const location = [
+              entry.module ? `module ${entry.module}` : undefined,
+              entry.file,
+              entry.line !== undefined ? `line ${entry.line}` : undefined,
+            ]
+              .filter(Boolean)
+              .join(":");
+            const label = entry.severity === "error" ? pc.red("error") : pc.yellow("warning");
+            clack.log.message(
+              `${label} ${entry.rule}${location ? ` [${location}]` : ""}: ${entry.message}\n  Fix: ${entry.suggestion}`,
+            );
+          }
+          clack.outro(
+            exitCode === 0
+              ? pc.green(`Lint complete: ${results.length} course(s), ${warnings} warning(s)`)
+              : pc.red(`Lint failed: ${errors} error(s), ${warnings} warning(s)`),
+          );
+        }
+
+        process.exitCode = exitCode;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (options.json) {
+          const diagnostic = {
+            severity: "error",
+            rule: "lint.internal_error",
+            message,
+            suggestion: "Fix the reported filesystem or linter error and rerun lint.",
+          };
+          console.log(JSON.stringify({
+            courses: [],
+            diagnostics: [diagnostic],
+            summary: { courses: 0, errors: 1, warnings: 0 },
+            exitCode: 1,
+          }));
+        } else {
+          clack.log.error(pc.red(message));
+        }
         process.exitCode = 1;
       }
     });

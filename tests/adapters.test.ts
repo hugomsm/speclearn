@@ -24,7 +24,7 @@ describe("SpecLearn agent adapters", () => {
       await registry.get("claude")?.apply(root);
       await registry.get("copilot")?.apply(root);
 
-      for (const name of ["propose", "start", "explain", "verify"]) {
+      for (const name of ["propose", "start", "explain", "verify", "recap"]) {
         await expect(stat(join(root, ".claude", "commands", "slx", `${name}.md`))).resolves.toBeDefined();
         await expect(stat(join(root, ".github", "prompts", `slx-${name}.prompt.md`))).resolves.toBeDefined();
       }
@@ -37,6 +37,14 @@ describe("SpecLearn agent adapters", () => {
         expect(output).toContain("Course Introduction");
         expect(output).toContain("Course introduction: show|skip");
         expect(output).toContain("--no-intro");
+      }
+      const claudeRecap = await readFile(join(root, ".claude", "commands", "slx", "recap.md"), "utf8");
+      const copilotRecap = await readFile(join(root, ".github", "prompts", "slx-recap.prompt.md"), "utf8");
+      for (const output of [claudeRecap, copilotRecap]) {
+        expect(output).toContain("Core Problem & Concept");
+        expect(output).toContain("stable section per module ID");
+        expect(output).toContain("speclearn status");
+        expect(output).toContain("Never read or write files under `.speclearn/state/` directly");
       }
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -51,7 +59,7 @@ describe("SpecLearn agent adapters", () => {
       await registry.get("antigravity")?.apply(root);
       await registry.get("cursor")?.apply(root);
 
-      for (const name of ["propose", "start", "explain", "verify"]) {
+      for (const name of ["propose", "start", "explain", "verify", "recap"]) {
         await expect(stat(join(root, ".gemini", "commands", `slx-${name}.md`))).resolves.toBeDefined();
       }
       await expect(readFile(join(root, "ANTIGRAVITY.md"), "utf8")).resolves.toContain("SpecLearn Guardrails");
@@ -61,6 +69,11 @@ describe("SpecLearn agent adapters", () => {
       for (const output of [antigravityStart, cursorRules]) {
         expect(output).toContain("Course Introduction");
         expect(output).toContain("course_intro: \"never\"");
+      }
+      const antigravityRecap = await readFile(join(root, ".gemini", "commands", "slx-recap.md"), "utf8");
+      for (const output of [antigravityRecap, cursorRules]) {
+        expect(output).toContain("Pitfalls & Edge Cases Avoided");
+        expect(output).toContain("Never read or write files under `.speclearn/state/` directly");
       }
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -74,7 +87,7 @@ describe("SpecLearn agent adapters", () => {
       const registry = createBuiltInAdapterRegistry();
       await registry.get("generic")?.apply(root);
 
-      for (const name of ["slx-propose", "slx-start", "slx-explain", "slx-verify"]) {
+      for (const name of ["slx-propose", "slx-start", "slx-explain", "slx-verify", "slx-recap"]) {
         const skillPath = join(root, ".agents", "skills", name, "SKILL.md");
         await expect(stat(skillPath)).resolves.toBeDefined();
         const skillContent = await readFile(skillPath, "utf8");
@@ -87,6 +100,8 @@ describe("SpecLearn agent adapters", () => {
       expect(proposeSkill).toContain(".speclearn/specs/<id>.course.md");
       expect(proposeSkill).toContain("YAML frontmatter");
       expect(proposeSkill).toContain("npx speclearn validate");
+      expect(proposeSkill).toContain('npx speclearn lint "<path>"');
+      expect(proposeSkill).toContain("Do not pass `--check-tests` unless the learner explicitly requests");
       const agentsRules = await readFile(join(root, "AGENTS.md"), "utf8");
       expect(agentsRules).toContain("SpecLearn Guardrails");
       expect(agentsRules).toContain("confirm each module");
@@ -94,12 +109,16 @@ describe("SpecLearn agent adapters", () => {
       expect(agentsRules).toContain("limit code to eight lines per response");
       const startSkill = await readFile(join(root, ".agents", "skills", "slx-start", "SKILL.md"), "utf8");
       const explainSkill = await readFile(join(root, ".agents", "skills", "slx-explain", "SKILL.md"), "utf8");
+      const recapSkill = await readFile(join(root, ".agents", "skills", "slx-recap", "SKILL.md"), "utf8");
       expect(startSkill).toContain("limit code to eight lines per response");
       expect(startSkill).toContain("Course Introduction");
       expect(startSkill).toContain("Course introduction: show|skip");
       expect(startSkill).toContain("--no-intro");
       expect(explainSkill).toContain("no more than eight lines");
       expect(explainSkill).toContain("full production file");
+      expect(recapSkill).toContain("stable section per module ID");
+      expect(recapSkill).toContain("speclearn status");
+      expect(recapSkill).toContain("Never read or write files under `.speclearn/state/` directly");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -126,9 +145,23 @@ describe("SpecLearn agent adapters", () => {
       await registry.get("cursor")?.apply(root);
 
       const claudePropose = await readFile(join(root, ".claude", "commands", "slx", "propose.md"), "utf8");
+      const copilotPropose = await readFile(join(root, ".github", "prompts", "slx-propose.prompt.md"), "utf8");
+      const claudeRecap = await readFile(join(root, ".claude", "commands", "slx", "recap.md"), "utf8");
       const copilotStart = await readFile(join(root, ".github", "prompts", "slx-start.prompt.md"), "utf8");
+      const copilotVerify = await readFile(join(root, ".github", "prompts", "slx-verify.prompt.md"), "utf8");
+      const antigravityPropose = await readFile(join(root, ".gemini", "commands", "slx-propose.md"), "utf8");
       const antigravityExplain = await readFile(join(root, ".gemini", "commands", "slx-explain.md"), "utf8");
       const cursorRules = await readFile(join(root, ".cursor", "rules", "speclearn.mdc"), "utf8");
+      for (const output of [claudePropose, copilotPropose, antigravityPropose, cursorRules]) {
+        expect(output).toContain('npx speclearn lint "<path>"');
+        expect(output.indexOf("npx speclearn validate")).toBeLessThan(
+          output.indexOf('npx speclearn lint "<path>"'),
+        );
+        expect(output).toContain("Do not pass `--check-tests` unless the learner explicitly requests");
+      }
+      for (const output of [claudeRecap, copilotVerify, antigravityExplain, cursorRules]) {
+        expect(output).toContain("Never read or write files under `.speclearn/state/` directly");
+      }
 
       expect(claudePropose).toContain("Universal Language Mirroring");
       expect(claudePropose).toContain("Never read or write files under `.speclearn/state/` directly");
@@ -149,6 +182,7 @@ describe("SpecLearn agent adapters", () => {
       expect(cursorRules).toContain("course_intro: \"never\"");
       expect(cursorRules).toContain("speclearn verify --all");
       expect(cursorRules).toContain("limit code to eight lines per response");
+      expect(copilotVerify).toContain("When enabled, follow the evidence-based `/slx:recap` workflow");
     } finally {
       await rm(root, { recursive: true, force: true });
     }

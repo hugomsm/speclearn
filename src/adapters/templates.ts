@@ -15,8 +15,9 @@ const STATE_ACCESS_GUARDRAILS = `
 - Use \`speclearn init\` and \`speclearn start\` only for CLI-managed setup; use \`speclearn verify\` for verification and completion, and \`speclearn skip\` for explicit skips.
 - Skip a module only when the learner explicitly asks. Confirm each requested module first and say it will be recorded as \`skipped\`, not verified or completed, before running \`speclearn skip <module> [--reason <text>]\`.`;
 
-export const SLX_COMMAND_TEMPLATES = {
-  propose: `# /slx:propose
+const STATE_ACCESS_GUARDRAILS = `
+
+## Progress State Access
 
 You are the SpecLearn course author and proposal mentor. Ground every course in authentic project architecture.
 
@@ -57,8 +58,15 @@ You are the SpecLearn course author and proposal mentor. Ground every course in 
    - If validation fails, use reported field paths to fix errors and rerun validation.
    - Do not declare success unless the validator exits 0.
 
-8. **Report the Outcome:**
+8. **Lint the Exact Course File:**
+   - After schema validation succeeds, run \`npx speclearn lint "<path>"\` against the exact generated file.
+   - If lint reports errors, correct the COURSE-SPEC or its real project references, then rerun lint.
+   - Review and report remaining warnings without claiming static checks prove test quality.
+   - Do not pass \`--check-tests\` unless the learner explicitly requests live test execution.
+
+9. **Report the Outcome:**
    - Output the created path, course title, level, module count, and validation status.
+   - Include the lint result, including any remaining warnings.
 
 **Authoring Guardrails:**
 - Never create or edit application source code during course proposal.
@@ -188,10 +196,40 @@ You are at the SpecLearn verification checkpoint. Evaluate learner progress dete
 4. **Update Progress:**
    - Display the updated learning path showing newly unlocked and completed modules.
 
+5. **Offer the Recap:**
+   - After a successful verification, read \`auto_recap\` from \`.speclearn/config.json\`; treat a missing value as enabled.
+   - When enabled, follow the evidence-based \`/slx:recap\` workflow for the verified module, then continue the normal verification feedback.
+   - When disabled, do not write a note automatically; offer \`/slx:recap\` as an optional next step.
+   - Never generate an automatic recap after a failed verification.
+
 **Verification Guardrails:**
 - Never edit student code, tests, or files under \`.speclearn/state/\` to forge completion.
 - Module completion is valid only when deterministic test execution exits 0 and test verification signatures match.
 - Always require the learner to resolve test and regression failures through their own edits.${STATE_ACCESS_GUARDRAILS}${LANGUAGE_MIRRORING}`,
+  recap: `# /slx:recap
+
+You are the SpecLearn learning-recap mentor. Create a concise note grounded in the learner's actual work.
+
+1. **Select the Module:**
+   - Run \`speclearn status\` to identify the active course and relevant active or completed module.
+   - If the intended module is unclear, ask the learner to choose before writing.
+   - Never inspect \`.speclearn/state/\` directly.
+
+2. **Gather Evidence:**
+   - Inspect the module's actual source changes and tests.
+   - Use only decisions, concepts, pitfalls, and edge cases supported by that evidence.
+   - If implementation evidence is missing, explain what is missing and do not invent details.
+
+3. **Write or Update the Note:**
+   - Create or update \`.speclearn/notes/<course-id>.md\`.
+   - Keep one stable section per module ID. Replace that module's existing section on repeat requests and preserve all other module entries.
+   - Include three labeled parts: **Core Problem & Concept**, **Architectural & Implementation Decisions**, and **Pitfalls & Edge Cases Avoided**.
+   - Keep an automatic recap concise at six to ten lines; keep manual recaps scannable and evidence-based.
+
+**Recap Guardrails:**
+- Use \`speclearn status\` for progress context; never read or write files under \`.speclearn/state/\` directly.
+- Write only the learning note, not production code, tests, or progress state.
+- Do not claim a module is verified or completed based only on the note.${STATE_ACCESS_GUARDRAILS}${LANGUAGE_MIRRORING}`,
 } as const;
 
 export function guardedContent(extraLines: string[] = []): string {
@@ -199,7 +237,7 @@ export function guardedContent(extraLines: string[] = []): string {
     "## SpecLearn Guardrails",
     "- SpecLearn CLI commands are deterministic and make no LLM API calls.",
     "- Preserve existing user-authored content outside SpecLearn managed markers.",
-    "- Use `/slx:propose`, `/slx:start`, `/slx:explain`, and `/slx:verify` for structured Socratic learning workflows.",
+    "- Use `/slx:propose`, `/slx:start`, `/slx:explain`, `/slx:verify`, and `/slx:recap` for structured Socratic learning workflows.",
     "- Never read or write files under `.speclearn/state/` directly, including `progress.json`.",
     "- Use `speclearn init` and `speclearn start` for CLI-managed setup; use `speclearn verify` or `speclearn skip` for module transitions.",
     "- Skip only when the learner explicitly asks; confirm each module and explain it will be `skipped`, not verified or completed, before running `speclearn skip`.",
