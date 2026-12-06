@@ -48,6 +48,7 @@ export const claudeAdapter: AgentAdapter = {
     const commands = {
       propose: "propose.md",
       start: "start.md",
+      status: "status.md",
       explain: "explain.md",
       verify: "verify.md",
       recap: "recap.md",
@@ -123,6 +124,10 @@ export const genericAdapter: AgentAdapter = {
       start: {
         name: "slx-start",
         description: "Start a course module in an isolated learning environment",
+      },
+      status: {
+        name: "slx-status",
+        description: "Show progress for a selected SpecLearn course",
       },
       explain: {
         name: "slx-explain",

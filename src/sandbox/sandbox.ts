@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -51,4 +51,45 @@ export async function createLearningBranch(projectRoot: string, courseId: string
     await execFileAsync("git", ["switch", "-c", branch], { cwd: projectRoot });
   }
   return branch;
+}
+
+export async function createLearningWorktree(projectRoot: string, courseId: string): Promise<{
+  branch: string;
+  path: string;
+}> {
+  const gitStatus = await inspectGitStatus(projectRoot);
+  if (!gitStatus.isGitRepository) {
+    throw new Error("Cannot create an isolated worktree because this project is not inside a Git repository.");
+  }
+  if (!gitStatus.isClean) {
+    throw new Error(
+      "Cannot create an isolated worktree while the Git working tree has uncommitted changes. Commit or stash them first.",
+    );
+  }
+  const branch = `speclearn/${courseSlug(courseId)}`;
+  const worktreePath = resolve(
+    projectRoot,
+    "..",
+    `${basename(projectRoot)}-${courseSlug(courseId)}-worktree`,
+  );
+  await mkdir(dirname(worktreePath), { recursive: true });
+  try {
+    await execFileAsync("git", ["worktree", "add", "-b", branch, worktreePath, "HEAD"], {
+      cwd: projectRoot,
+    });
+  } catch (error) {
+    throw new Error(
+      `Unable to create isolated worktree for ${courseId}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  return { branch, path: worktreePath };
+}
+
+export async function currentGitBranch(projectRoot: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync("git", ["branch", "--show-current"], { cwd: projectRoot });
+    return stdout.trim() || undefined;
+  } catch {
+    return undefined;
+  }
 }

@@ -24,7 +24,7 @@ describe("SpecLearn agent adapters", () => {
       await registry.get("claude")?.apply(root);
       await registry.get("copilot")?.apply(root);
 
-      for (const name of ["propose", "start", "explain", "verify", "recap"]) {
+      for (const name of ["propose", "start", "status", "explain", "verify", "recap"]) {
         await expect(stat(join(root, ".claude", "commands", "slx", `${name}.md`))).resolves.toBeDefined();
         await expect(stat(join(root, ".github", "prompts", `slx-${name}.prompt.md`))).resolves.toBeDefined();
       }
@@ -33,11 +33,14 @@ describe("SpecLearn agent adapters", () => {
       await expect(readFile(join(root, ".github", "copilot-instructions.md"), "utf8")).resolves.toContain("SpecLearn Guardrails");
       const claudeStart = await readFile(join(root, ".claude", "commands", "slx", "start.md"), "utf8");
       const copilotStart = await readFile(join(root, ".github", "prompts", "slx-start.prompt.md"), "utf8");
+      const copilotStatus = await readFile(join(root, ".github", "prompts", "slx-status.prompt.md"), "utf8");
       for (const output of [claudeStart, copilotStart]) {
         expect(output).toContain("Course Introduction");
         expect(output).toContain("Course introduction: show|skip");
         expect(output).toContain("--no-intro");
       }
+      expect(copilotStatus).toContain("speclearn status <course-id>");
+      expect(copilotStatus).toContain("skipped` (bypassed, not verified)");
       const claudeRecap = await readFile(join(root, ".claude", "commands", "slx", "recap.md"), "utf8");
       const copilotRecap = await readFile(join(root, ".github", "prompts", "slx-recap.prompt.md"), "utf8");
       for (const output of [claudeRecap, copilotRecap]) {
@@ -59,7 +62,7 @@ describe("SpecLearn agent adapters", () => {
       await registry.get("antigravity")?.apply(root);
       await registry.get("cursor")?.apply(root);
 
-      for (const name of ["propose", "start", "explain", "verify", "recap"]) {
+      for (const name of ["propose", "start", "status", "explain", "verify", "recap"]) {
         await expect(stat(join(root, ".gemini", "commands", `slx-${name}.md`))).resolves.toBeDefined();
       }
       await expect(readFile(join(root, "ANTIGRAVITY.md"), "utf8")).resolves.toContain("SpecLearn Guardrails");
@@ -87,7 +90,7 @@ describe("SpecLearn agent adapters", () => {
       const registry = createBuiltInAdapterRegistry();
       await registry.get("generic")?.apply(root);
 
-      for (const name of ["slx-propose", "slx-start", "slx-explain", "slx-verify", "slx-recap"]) {
+      for (const name of ["slx-propose", "slx-start", "slx-status", "slx-explain", "slx-verify", "slx-recap"]) {
         const skillPath = join(root, ".agents", "skills", name, "SKILL.md");
         await expect(stat(skillPath)).resolves.toBeDefined();
         const skillContent = await readFile(skillPath, "utf8");

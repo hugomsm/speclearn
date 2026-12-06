@@ -257,3 +257,77 @@ The CLI SHALL expose `speclearn lint [path|course-id]` with optional strict, JSO
 - **WHEN** the learner supplies `--check-tests`
 - **THEN** the CLI SHALL run the isolated initial test checks defined by the course lint capability
 - **AND** SHALL not run those declared test commands during ordinary static linting
+
+### Requirement: Course selection for progress commands
+The CLI SHALL let learners select the course whose independent progress a command reads or changes.
+
+#### Scenario: Status selects a course
+- **WHEN** the learner runs `speclearn status <course-id>`
+- **THEN** the CLI SHALL render progress only for the selected course
+
+#### Scenario: Start selects an installed or supplied course
+- **WHEN** the learner runs `speclearn start <course-id-or-path>`
+- **THEN** the CLI SHALL resolve the course by ID or COURSE-SPEC path and create or resume only that course's progress
+
+#### Scenario: Verify selects a course
+- **WHEN** the learner runs `speclearn verify [module-id] --course <course-id>` or `speclearn verify --all --course <course-id>`
+- **THEN** the CLI SHALL run module verification or the audit only against the selected course
+
+#### Scenario: Skip selects a course
+- **WHEN** the learner runs `speclearn skip <module-id> --course <course-id>`
+- **THEN** the CLI SHALL update only the selected course's module state
+
+#### Scenario: A single course can be inferred
+- **WHEN** a progress command omits its course selection and exactly one course has been started
+- **THEN** the CLI SHALL use that course without requiring an extra prompt
+
+#### Scenario: Multiple courses need selection
+- **WHEN** a progress command omits its course selection and multiple courses have been started
+- **THEN** the CLI SHALL prompt the learner to choose a course in an interactive terminal
+- **AND** SHALL list available course IDs and require an explicit choice in non-interactive use
+
+#### Scenario: A selected course cannot be resolved
+- **WHEN** an explicit course ID or path does not match an installed or started course
+- **THEN** the CLI SHALL report the unresolved selection and SHALL NOT read or update another course's progress
+
+### Requirement: Course-scoped verification options
+Verification options SHALL remain scoped to one selected course, including initial checks and course-wide audits.
+
+#### Scenario: Initial test check identifies its course
+- **WHEN** the learner runs `speclearn verify <module-id> --baseline --course <course-id>`
+- **THEN** the CLI SHALL check that module in the selected course and store its initial test-failure evidence there
+
+#### Scenario: Course audit requires an unambiguous course
+- **WHEN** the learner runs `speclearn verify --all` without a course selection
+- **THEN** the CLI SHALL infer the only started course or request a selection when multiple courses exist
+- **AND** SHALL NOT audit modules from other courses in the same invocation
+
+#### Scenario: Course-specific state is reported
+- **WHEN** status, verification, or skip completes
+- **THEN** its output SHALL identify the selected course so similarly named modules in other courses are not confused
+
+### Requirement: Add a reusable course
+The CLI SHALL expose `speclearn add <source> [--force]` to validate and install a reusable COURSE-SPEC package.
+
+#### Scenario: A local or remote source is installed
+- **WHEN** the learner runs `speclearn add <source>` with a supported local path, GitHub source, or HTTPS raw-file URL
+- **THEN** the CLI SHALL validate the staged course with `speclearn lint` before reporting a successful installation
+
+#### Scenario: An installed course would be replaced
+- **WHEN** the source COURSE-SPEC ID already exists and `--force` is not supplied
+- **THEN** the CLI SHALL ask for confirmation interactively or report that `--force` is required in non-interactive use
+
+#### Scenario: The source or validation fails
+- **WHEN** the source cannot be resolved, is invalid, or fails lint
+- **THEN** the CLI SHALL report the failure and SHALL NOT claim installation succeeded
+
+### Requirement: List installed courses
+The CLI SHALL expose `speclearn list` to show installed COURSE-SPEC files and their aggregate progress status.
+
+#### Scenario: Installed courses are listed
+- **WHEN** the learner runs `speclearn list`
+- **THEN** the CLI SHALL display each course's ID, title, status, and completed and skipped module counts where applicable
+
+#### Scenario: No courses are installed
+- **WHEN** no valid course files are installed under `.speclearn/specs/`
+- **THEN** the CLI SHALL report that no installed courses were found and explain how to add one

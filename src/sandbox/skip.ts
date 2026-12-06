@@ -10,10 +10,11 @@ export async function skipModule(
   projectRoot: string,
   moduleId: string,
   reason?: string,
+  courseId?: string,
 ): Promise<ProgressState> {
-  const state = await readProgress(projectRoot);
+  const state = await readProgress(projectRoot, courseId);
   if (!state) {
-    throw new Error("No active course. Run speclearn start <course> first.");
+    throw new Error(`No progress found${courseId ? ` for course "${courseId}"` : ""}. Run speclearn start <course> first.`);
   }
   if (!state.active_course_path) {
     throw new Error("The active course path is unavailable. Run speclearn start <course> first.");
@@ -21,7 +22,7 @@ export async function skipModule(
 
   const module = state.modules.find((item) => item.id === moduleId);
   if (!module) {
-    throw new Error(`Module not found in active progress: ${moduleId}`);
+    throw new Error(`Module "${moduleId}" was not found${state.active_course_id ? ` in course "${state.active_course_id}"` : ""}.`);
   }
 
   const course = await loadSpec(state.active_course_path);
@@ -29,7 +30,7 @@ export async function skipModule(
     throw new Error("The active course path does not match the active course in progress state.");
   }
   if (!course.modules.some((courseModule) => courseModule.id === moduleId)) {
-    throw new Error(`Module not found in the active course: ${moduleId}`);
+    throw new Error(`Module "${moduleId}" was not found in course "${course.id}".`);
   }
 
   const normalizedReason = reason?.trim();

@@ -1,5 +1,5 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { CourseModule } from "../schema/course-spec.js";
@@ -37,7 +37,7 @@ export const progressStateSchema = z.object({
       started_course_ids: z.array(z.string()),
     })
     .optional(),
-  mode: z.enum(["sandbox", "workspace"]).optional(),
+  mode: z.enum(["sandbox", "workspace", "chaos"]).optional(),
   sandbox: z
     .object({
       branch: z.string().optional(),
@@ -47,11 +47,30 @@ export const progressStateSchema = z.object({
   modules: z.array(progressModuleSchema).default([]),
 });
 
+const courseStartHistorySchema = z.object({
+  first_course_id: z.string().nullable(),
+  started_course_ids: z.array(z.string()),
+});
+
+export const progressStoreSchema = z.object({
+  courses: z.record(z.string(), progressStateSchema).default({}),
+  course_start_history: courseStartHistorySchema.optional(),
+});
+
 export type ProgressState = z.infer<typeof progressStateSchema>;
 export type ProgressModule = z.infer<typeof progressModuleSchema>;
+export type ProgressStore = z.infer<typeof progressStoreSchema>;
 
-function stateChecksumPayload(module: ProgressModule): Record<string, unknown> {
+export class CourseSelectionRequiredError extends Error {
+  constructor(readonly courseIds: string[]) {
+    super(`Select a course ID. Available courses: ${courseIds.join(", ")}`);
+    this.name = "CourseSelectionRequiredError";
+  }
+}
+
+function stateChecksumPayload(module: ProgressModule, courseId?: string): Record<string, unknown> {
   return {
+    ...(courseId ? { course_id: courseId } : {}),
     id: module.id,
     status: module.status,
     state_updated_at: module.state_updated_at,
@@ -76,9 +95,9 @@ function stateChecksumPayload(module: ProgressModule): Record<string, unknown> {
   };
 }
 
-export function calculateStateChecksum(module: ProgressModule): string {
+export function calculateStateChecksum(module: ProgressModule, courseId?: string): string {
   return createHash("sha256")
-    .update(JSON.stringify(stateChecksumPayload(module)))
+    .update(JSON.stringify(stateChecksumPayload(module, courseId)))
     .digest("hex");
 }
 
@@ -131,39 +150,73 @@ export function reconcilePrerequisiteAvailability(
   return reconciled;
 }
 
-function hasValidStateChecksum(module: ProgressModule): boolean {
+function hasValidStateChecksum(module: ProgressModule, courseId?: string): boolean {
   return Boolean(
     module.state_updated_at &&
       module.state_checksum &&
-      calculateStateChecksum(module) === module.state_checksum,
+      calculateStateChecksum(module, courseId) === module.state_checksum,
   );
 }
 
-function signAuthorizedModuleState(module: ProgressModule): ProgressModule {
-  if (module.status === "invalidated" || hasValidStateChecksum(module)) {
+function signAuthorizedModuleState(module: ProgressModule, courseId: string): ProgressModule {
+  if (module.status === "invalidated" || hasValidStateChecksum(module, courseId)) {
     return module;
   }
 
-  const updated = { ...module, state_updated_at: new Date().toISOString() };
-  return { ...updated, state_checksum: calculateStateChecksum(updated) };
+  const timestamp = hasValidStateChecksum(module) ? module.state_updated_at : new Date().toISOString();
+  const updated = { ...module, state_updated_at: timestamp };
+  return { ...updated, state_checksum: calculateStateChecksum(updated, courseId) };
 }
 
 export function progressPath(projectRoot: string): string {
   return join(projectRoot, ".speclearn", "state", "progress.json");
 }
 
-export async function readProgress(projectRoot: string): Promise<ProgressState | null> {
+async function readProgressStore(projectRoot: string): Promise<ProgressStore | null> {
   try {
     const source = await readFile(progressPath(projectRoot), "utf8");
-    const parsed = progressStateSchema.safeParse(JSON.parse(source));
+    const data: unknown = JSON.parse(source);
+    if (typeof data === "object" && data !== null && "courses" in data) {
+      const parsed = progressStoreSchema.safeParse(data);
+      if (!parsed.success) {
+        throw new Error(`Invalid .speclearn/state/progress.json: ${parsed.error.message}`);
+      }
+      const courses = Object.fromEntries(
+        Object.entries(parsed.data.courses).map(([courseId, course]) => [
+          courseId,
+          {
+            ...course,
+            active_course_id: courseId,
+            modules: course.modules.map((module) =>
+              hasValidStateChecksum(module, courseId)
+                ? module
+                : { ...module, status: "invalidated" as const },
+            ),
+          },
+        ]),
+      );
+      return { courses, ...(parsed.data.course_start_history ? { course_start_history: parsed.data.course_start_history } : {}) };
+    }
+    const parsed = progressStateSchema.safeParse(data);
     if (!parsed.success) {
       throw new Error(`Invalid .speclearn/state/progress.json: ${parsed.error.message}`);
     }
+    const legacy = parsed.data;
+    const courseId = legacy.active_course_id;
     return {
-      ...parsed.data,
-      modules: parsed.data.modules.map((module) =>
-        hasValidStateChecksum(module) ? module : { ...module, status: "invalidated" as const },
-      ),
+      courses: courseId
+        ? {
+            [courseId]: {
+              ...legacy,
+              modules: legacy.modules.map((module) =>
+                hasValidStateChecksum(module)
+                  ? module
+                  : { ...module, status: "invalidated" as const },
+              ),
+            },
+          }
+        : {},
+      ...(legacy.course_start_history ? { course_start_history: legacy.course_start_history } : {}),
     };
   } catch (error) {
     if (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") {
@@ -173,6 +226,42 @@ export async function readProgress(projectRoot: string): Promise<ProgressState |
   }
 }
 
+export async function readAllProgress(projectRoot: string): Promise<ProgressStore | null> {
+  return readProgressStore(projectRoot);
+}
+
+export async function readProgress(
+  projectRoot: string,
+  courseId?: string,
+): Promise<ProgressState | null> {
+  const store = await readProgressStore(projectRoot);
+  if (!store) {
+    return null;
+  }
+
+  const courseIds = Object.keys(store.courses);
+  const selectedCourseId = courseId ?? (courseIds.length === 1 ? courseIds[0] : undefined);
+  if (!selectedCourseId) {
+    if (courseIds.length > 1) {
+      throw new CourseSelectionRequiredError(courseIds);
+    }
+    return progressStateSchema.parse({
+      course_start_history: store.course_start_history,
+      courses: undefined,
+    });
+  }
+
+  const course = store.courses[selectedCourseId];
+  if (!course) {
+    return null;
+  }
+  return {
+    ...course,
+    active_course_id: selectedCourseId,
+    ...(store.course_start_history ? { course_start_history: store.course_start_history } : {}),
+  };
+}
+
 export async function writeProgress(projectRoot: string, state: ProgressState): Promise<void> {
   const completedWithoutEvidence = state.modules.find(
     (module) => module.status === "completed" && (!module.verification_signature || !module.test_file_sha256),
@@ -180,20 +269,56 @@ export async function writeProgress(projectRoot: string, state: ProgressState): 
   if (completedWithoutEvidence) {
     throw new Error(`Completed module ${completedWithoutEvidence.id} lacks verification evidence`);
   }
-  const parsed = progressStateSchema.parse({
-    ...state,
-    modules: state.modules.map(signAuthorizedModuleState),
+  const existing = (await readProgressStore(projectRoot)) ?? { courses: {} };
+  const courseId = state.active_course_id;
+  const courses = { ...existing.courses };
+  if (courseId) {
+    const courseState = Object.fromEntries(
+      Object.entries(state).filter(
+        ([key]) => key !== "active_course_id" && key !== "course_start_history",
+      ),
+    );
+    courses[courseId] = progressStateSchema.parse({
+      ...courseState,
+      active_course_id: courseId,
+      modules: state.modules.map((module) => signAuthorizedModuleState(module, courseId)),
+    });
+  }
+  const history =
+    state.course_start_history ?? existing.course_start_history;
+  const parsed = progressStoreSchema.parse({
+    courses: Object.fromEntries(
+      Object.entries(courses).map(([id, course]) => {
+        const courseState = Object.fromEntries(
+          Object.entries(course).filter(
+            ([key]) => key !== "active_course_id" && key !== "course_start_history",
+          ),
+        );
+        return [
+          id,
+          {
+            ...courseState,
+            modules: course.modules.map((module) => signAuthorizedModuleState(module, id)),
+          },
+        ];
+      }),
+    ),
+    ...(history ? { course_start_history: history } : {}),
   });
   const target = progressPath(projectRoot);
   await mkdir(dirname(target), { recursive: true });
-  const temporary = `${target}.tmp-${process.pid}`;
+  const temporary = `${target}.tmp-${randomUUID()}`;
   await writeFile(temporary, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
   await rename(temporary, target);
 }
 
 export async function createEmptyProgress(projectRoot: string): Promise<ProgressState> {
   const state = progressStateSchema.parse({});
-  await writeProgress(projectRoot, state);
+  const target = progressPath(projectRoot);
+  await mkdir(dirname(target), { recursive: true });
+  const temporary = `${target}.tmp-${randomUUID()}`;
+  await writeFile(temporary, `${JSON.stringify({ courses: {} }, null, 2)}\n`, "utf8");
+  await rename(temporary, target);
   return state;
 }
 
@@ -233,7 +358,7 @@ export function renderDagStatus(state: ProgressState): string {
     .map((module) => module.id);
   if (invalidatedModules.length > 0) {
     lines.push(
-      `Unverified progress: run speclearn verify <module> or speclearn skip <module> for ${invalidatedModules.join(", ")}.`,
+      `Unverified progress: run speclearn verify <module> --course ${state.active_course_id} or speclearn skip <module> --course ${state.active_course_id} for ${invalidatedModules.join(", ")}.`,
     );
   }
   return lines.join("\n");

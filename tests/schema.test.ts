@@ -41,6 +41,14 @@ describe("COURSE-SPEC schema extensions", () => {
     expect(parsed.mode).toBe("workspace");
   });
 
+  it("accepts chaos mode for shared-file experiments", () => {
+    const parsed = courseSpecSchema.parse({
+      ...minimalValidCourse,
+      mode: "chaos",
+    });
+    expect(parsed.mode).toBe("chaos");
+  });
+
   it("rejects invalid mode values", () => {
     const result = courseSpecSchema.safeParse({
       ...minimalValidCourse,

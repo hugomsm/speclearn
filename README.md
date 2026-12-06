@@ -252,11 +252,11 @@ Explore our canonical examples in [`examples/`](examples/):
 
 ## Delivery Modes
 
-COURSE-SPEC supports two delivery modes via the `mode` field. Choose the one that fits how you want to learn.
+COURSE-SPEC supports three delivery modes via the `mode` field. Choose the one that fits how you want to learn.
 
 ### Sandbox mode (default) — isolated practice lab
 
-The agent sets up an isolated Git branch or `.speclearn/sandbox/` directory. Your main branch stays untouched while you work through the exercises.
+Each sandbox course uses its own `.speclearn/sandbox/<course-id>/` directory on the current branch, so several isolated courses can run side by side.
 
 ```yaml
 mode: sandbox  # default — can be omitted
@@ -291,6 +291,50 @@ modules:
 
 `target_files` tells the agent exactly which files in your repo belong to this module. The agent won't write outside those files. `regression_command` runs your full test suite after the module's feature tests pass — a regression failure blocks completion so you know immediately if your change broke something upstream.
 
+### Chaos mode — shared-file experiments
+
+`chaos` mode also works directly in project files, but is intended for deliberately broad or exploratory changes. It receives the same collision warnings as workspace mode.
+
+```yaml
+mode: chaos
+```
+
+### Running courses in parallel
+
+SpecLearn keeps progress under `courses.<course-id>` and verifies each course independently. `status`, `verify`, and `skip` accept a course ID; when several courses have progress, interactive commands ask you to choose and non-interactive commands require `--course <course-id>`. `/slx:status` reports the selected course and distinguishes completed, skipped, and invalidated modules.
+
+Sandbox exercises use separate `.speclearn/sandbox/<course-id>/` directories by default. Workspace and chaos courses share repository files, so SpecLearn checks their declared `target_files` against other in-progress courses before starting.
+
+Before a workspace or chaos course edits shared files, SpecLearn compares declared `target_files` against other in-progress courses. When targets are known and disjoint, choose whether to continue on this branch or use an isolated worktree. Overlapping or unknown targets require isolation:
+
+```bash
+speclearn start payments --worktree
+speclearn start reporting --continue-on-branch
+speclearn status payments
+speclearn verify --all --course payments
+speclearn skip fundamentals --course payments --reason "Already know this topic"
+```
+
+Collision checks use declared target paths; they cannot detect undeclared or semantic code conflicts. Use a worktree when the scope is uncertain.
+
+### Installing and listing courses
+
+Install a course from a local spec, a directory containing a spec and its test harness, a GitHub URL, or a GitHub shorthand:
+
+```bash
+speclearn add ./courses/rate-limiting
+speclearn add ./courses/rate-limiting.course.md
+speclearn add github:owner/repository/path/to/course
+speclearn add https://github.com/owner/repository/tree/main/courses/rate-limiting
+speclearn add https://raw.githubusercontent.com/owner/repository/main/course.course.yaml
+speclearn add https://git.example.com/team/courses.git
+speclearn list
+```
+
+`speclearn add` stages the files under `.speclearn/specs/<course-id>/`, validates the staged COURSE-SPEC with the static linter, and only then installs it. It never runs course commands, scripts, or hooks. Unsupported protocols, unsafe paths, symlinks, invalid specs, and lint errors stop installation. If that course ID is already installed, confirm replacement interactively or pass `--force` in non-interactive use. The prior installation remains untouched until the replacement passes validation.
+
+`speclearn list` reports `not_started`, `in_progress`, or `completed`; completed and skipped module counts are separate, so skipped modules are never described as verified. It reads legacy and multi-course progress without modifying it.
+
 ### Switching modes for a single session
 
 You can override the course's configured mode without changing the shared course file. This is useful for external or team-shared courses where you want to try a different setup:
@@ -299,8 +343,11 @@ You can override the course's configured mode without changing the shared course
 # Start a course in workspace mode (even if the course file says sandbox)
 npx speclearn start my-course.course.yaml --workspace
 
-# Start a course in sandbox mode (even if the course file says workspace)
+# Start a course in its course-specific sandbox (even if the course file says workspace)
 npx speclearn start shared-course.course.yaml --sandbox
+
+# Explicitly start an exploratory course in shared project files
+npx speclearn start experiments.course.yaml --chaos
 ```
 
 The override is saved in your local `.speclearn/state/` only — it never modifies the shared course file.
@@ -315,16 +362,19 @@ SpecLearn is a deterministic, zero-LLM CLI compiler and test runner.
 | :--- | :--- |
 | `speclearn init` | Initialize SpecLearn configuration and agent adapters in current repo |
 | `speclearn validate <path>` | Validate a `.course.md` or `.course.yaml` against COURSE-SPEC standard |
-| `speclearn status` | Show current course progress bar, module tree statuses, and scores |
-| `speclearn start <course> [--intro\|--no-intro]` | Activate a course and report whether `/slx:start` should show its introduction |
+| `speclearn add <source> [--force]` | Safely validate and install a local or remote COURSE-SPEC package |
+| `speclearn list` | List installed courses and their current progress |
+| `speclearn status [course-id]` | Show the selected course's progress, distinguishing completed, skipped, and invalidated modules |
+| `speclearn start <course-id-or-path> [--intro\|--no-intro] [--workspace\|--sandbox\|--chaos]` | Activate a course by ID or COURSE-SPEC path |
 | `speclearn config set course_intro <mode>` | Set the course introduction preference |
 | `speclearn config set auto_recap <true\|false>` | Enable or disable automatic recaps after successful verification |
 | `speclearn config set track_notes <true\|false>` | Choose whether generated course notes are tracked by Git |
 | `speclearn notes [course-id]` | Display notes for the active or selected course |
-| `speclearn verify <module-id> --baseline` | Confirm the module's feature tests fail before implementation begins |
-| `speclearn verify [module-id]` | Run checks and record successful completion after a valid initial test-failure check |
-| `speclearn verify --all` | Re-run tests and integrity checks for every completed module in the active course |
-| `speclearn skip <module-id> [--reason <text>]` | Explicitly bypass a module, recording it as skipped rather than verified or completed |
+| `/slx:status` | Explain progress for the selected course using the CLI |
+| `speclearn verify <module-id> --baseline [--course <course-id>]` | Confirm the selected module's tests fail before implementation begins |
+| `speclearn verify [module-id] [--course <course-id>]` | Run checks and record successful completion after a valid initial test-failure check |
+| `speclearn verify --all [--course <course-id>]` | Re-run tests and integrity checks for every completed module in one course |
+| `speclearn skip <module-id> [--course <course-id>] [--reason <text>]` | Explicitly bypass a module, recording it as skipped rather than verified or completed |
 | `speclearn lint [path\|course-id] [--strict] [--json] [--check-tests]` | Check COURSE-SPEC structure, project references, and test quality |
 | `speclearn notes [course-id]` | Display notes for the active or selected course |
 

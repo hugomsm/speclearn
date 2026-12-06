@@ -1,12 +1,14 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  CourseSelectionRequiredError,
   calculateStateChecksum,
   createEmptyProgress,
   progressPath,
   progressStateSchema,
+  readAllProgress,
   readProgress,
   renderDagStatus,
   renderProgressBar,
@@ -55,12 +57,16 @@ describe("SpecLearn progress state", () => {
       active_course_id: "typescript-basics",
       modules: [
         { id: "types-and-values", status: "completed" },
+        { id: "basics", status: "skipped" },
+        { id: "legacy", status: "invalidated" },
         { id: "generics", status: "available" },
       ],
     });
 
-    expect(renderProgressBar(active)).toContain("50% (1/2)");
+    expect(renderProgressBar(active)).toContain("25% (1/4)");
     expect(renderDagStatus(active)).toContain("typescript-basics");
+    expect(renderDagStatus(active)).toContain("basics: skipped [skipped; not verified]");
+    expect(renderDagStatus(active)).toContain("speclearn verify <module> --course typescript-basics");
     expect(renderDagStatus(active)).toContain("generics: available");
 
     const inactive = progressStateSchema.parse({});
@@ -100,7 +106,7 @@ describe("SpecLearn progress state", () => {
       }
       expect(module?.status).toBe("available");
       expect(module?.state_updated_at).toBeDefined();
-      expect(module.state_checksum).toBe(calculateStateChecksum(module));
+      expect(module.state_checksum).toBe(calculateStateChecksum(module, "typescript-basics"));
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -177,6 +183,82 @@ describe("SpecLearn progress state", () => {
       const legacy = await readProgress(root);
       expect(legacy?.modules[0]?.status).toBe("invalidated");
       await expect(readFile(file, "utf8")).resolves.toBe(legacySource);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("stores course entries independently and requires an explicit selection when ambiguous", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-progress-multicourse-"));
+    try {
+      await writeProgress(root, {
+        active_course_id: "course-one",
+        active_course_path: "course-one.course.yaml",
+        modules: [{ id: "shared-module", status: "available" }],
+        sandbox: { path: ".speclearn/sandbox/course-one" },
+      });
+      await writeProgress(root, {
+        active_course_id: "course-two",
+        active_course_path: "course-two.course.yaml",
+        modules: [{ id: "shared-module", status: "available" }],
+        sandbox: { path: ".speclearn/sandbox/course-two" },
+      });
+
+      const store = await readAllProgress(root);
+      expect(Object.keys(store?.courses ?? {}).sort()).toEqual(["course-one", "course-two"]);
+      await expect(readProgress(root)).rejects.toBeInstanceOf(CourseSelectionRequiredError);
+      expect((await readProgress(root, "course-one"))?.modules[0]?.status).toBe("available");
+      expect((await readProgress(root, "course-two"))?.modules[0]?.status).toBe("available");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("invalidates a checksum copied into another course", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-progress-course-checksum-"));
+    try {
+      await writeProgress(root, {
+        active_course_id: "course-one",
+        modules: [{ id: "shared-module", status: "available" }],
+        sandbox: {},
+      });
+      const raw = JSON.parse(await readFile(progressPath(root), "utf8")) as {
+        courses: Record<string, { modules: Array<Record<string, unknown>> }>;
+      };
+      raw.courses["course-two"] = {
+        ...raw.courses["course-one"]!,
+        modules: [...raw.courses["course-one"]!.modules],
+      };
+      await writeFile(progressPath(root), `${JSON.stringify(raw)}\n`, "utf8");
+
+      expect((await readProgress(root, "course-one"))?.modules[0]?.status).toBe("available");
+      expect((await readProgress(root, "course-two"))?.modules[0]?.status).toBe("invalidated");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("migrates legacy progress only on a state write without trusting unsigned modules", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-progress-migrate-"));
+    try {
+      const legacy = {
+        active_course_id: "legacy-course",
+        active_course_path: "legacy.course.yaml",
+        modules: [{ id: "foundation", status: "available" }],
+      };
+      await mkdir(dirname(progressPath(root)), { recursive: true });
+      await writeFile(progressPath(root), `${JSON.stringify(legacy)}\n`, "utf8");
+
+      const loaded = await readProgress(root, "legacy-course");
+      expect(loaded?.modules[0]?.status).toBe("invalidated");
+      await writeProgress(root, loaded!);
+
+      const persisted = JSON.parse(await readFile(progressPath(root), "utf8")) as {
+        active_course_id?: string;
+        courses: Record<string, { modules: Array<{ status: string }> }>;
+      };
+      expect(persisted.active_course_id).toBeUndefined();
+      expect(persisted.courses["legacy-course"]?.modules[0]?.status).toBe("invalidated");
     } finally {
       await rm(root, { recursive: true, force: true });
     }

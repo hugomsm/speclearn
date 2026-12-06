@@ -57,7 +57,7 @@ export const courseSpecSchema = z
     level: z.enum(["beginner", "intermediate", "advanced"]),
     estimated_hours: z.number().positive(),
     locale: z.string().trim().min(1).default("auto"),
-    mode: z.enum(["sandbox", "workspace"]).default("sandbox"),
+    mode: z.enum(["sandbox", "workspace", "chaos"]).default("sandbox"),
     context_sources: contextSourcesSchema,
     harness_rules: harnessRulesSchema,
     modules: z.array(courseModuleSchema).min(1, "At least one module is required"),

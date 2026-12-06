@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import * as clack from "@clack/prompts";
 import { BANNER, createCli, main, VERSION } from "../src/cli.js";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -53,14 +54,20 @@ ${includeMode ? "mode: workspace\n" : ""}modules:
     expect(commandNames).toContain("verify");
     expect(commandNames).toContain("config");
     expect(commandNames).toContain("notes");
+    expect(commandNames).toContain("add");
+    expect(commandNames).toContain("list");
     expect(commandNames).toContain("lint");
     expect(commandNames).not.toContain("lock-tests");
     expect(program.commands.find((command) => command.name() === "validate")?.helpInformation()).toContain("<path>");
     expect(program.commands.find((command) => command.name() === "verify")?.helpInformation()).toContain("--all");
     expect(program.commands.find((command) => command.name() === "verify")?.helpInformation()).toContain("--baseline");
+    expect(program.commands.find((command) => command.name() === "verify")?.helpInformation()).toContain("--course <course-id>");
     expect(program.commands.find((command) => command.name() === "skip")?.helpInformation()).toContain("--reason <text>");
+    expect(program.commands.find((command) => command.name() === "skip")?.helpInformation()).toContain("--course <course-id>");
     expect(program.commands.find((command) => command.name() === "start")?.helpInformation()).toContain("--intro");
     expect(program.commands.find((command) => command.name() === "start")?.helpInformation()).toContain("--no-intro");
+    expect(program.commands.find((command) => command.name() === "add")?.helpInformation()).toContain("--force");
+    expect(program.commands.find((command) => command.name() === "list")?.helpInformation()).toContain("List installed courses");
     const lintHelp = program.commands.find((command) => command.name() === "lint")?.helpInformation();
     expect(lintHelp).toContain("[path-or-course-id]");
     expect(lintHelp).toContain("--strict");
@@ -72,6 +79,79 @@ ${includeMode ? "mode: workspace\n" : ""}modules:
         ?.commands.find((command) => command.name() === "set")
         ?.helpInformation(),
     ).toContain("new-course, first-time, never");
+  });
+
+  it("requires a course selection for ambiguous status and scopes explicit skips", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-cli-multicourse-"));
+    const previousDirectory = process.cwd();
+    const previousExitCode = process.exitCode;
+    try {
+      const specsRoot = join(root, ".speclearn", "specs");
+      await mkdir(specsRoot, { recursive: true });
+      const firstPath = join(specsRoot, "course-one.course.yaml");
+      const secondPath = join(specsRoot, "course-two.course.yaml");
+      await writeFile(firstPath, lintSpec("course-one"), "utf8");
+      await writeFile(secondPath, lintSpec("course-two"), "utf8");
+      await writeProgress(root, {
+        active_course_id: "course-one",
+        active_course_path: firstPath,
+        sandbox: {},
+        modules: [{ id: "foundation", status: "available" }],
+      });
+      await writeProgress(root, {
+        active_course_id: "course-two",
+        active_course_path: secondPath,
+        sandbox: {},
+        modules: [{ id: "foundation", status: "available" }],
+      });
+
+      process.chdir(root);
+      process.exitCode = undefined;
+      await main(["node", "speclearn", "status"]);
+      expect(process.exitCode).toBe(1);
+
+      process.exitCode = undefined;
+      await main(["node", "speclearn", "skip", "foundation", "--course", "course-two", "--reason", "Known topic"]);
+      expect(process.exitCode).toBeUndefined();
+      expect((await readProgress(root, "course-one"))?.modules[0]?.status).toBe("available");
+      expect((await readProgress(root, "course-two"))?.modules[0]?.status).toBe("skipped");
+      expect((await readProgress(root, "course-two"))?.modules[0]?.skip_reason).toBe("Known topic");
+    } finally {
+      process.chdir(previousDirectory);
+      process.exitCode = previousExitCode;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("installs a local course with add and lists it without changing progress", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-cli-library-"));
+    const source = join(root, "shared-course.course.yaml");
+    const previousDirectory = process.cwd();
+    const previousExitCode = process.exitCode;
+    const listMessages = vi.spyOn(clack.log, "message").mockImplementation(() => {});
+    try {
+      await writeFile(source, lintSpec("shared-course"), "utf8");
+      process.chdir(root);
+      process.exitCode = undefined;
+
+      await createCli().parseAsync(["node", "speclearn", "add", source]);
+      await createCli().parseAsync(["node", "speclearn", "list"]);
+
+      expect(process.exitCode).toBeUndefined();
+      expect(listMessages).toHaveBeenCalledOnce();
+      expect(listMessages.mock.calls[0]?.[0]).toContain("shared-course — shared-course course");
+      await expect(
+        readFile(join(root, ".speclearn", "specs", "shared-course", "shared-course.course.yaml"), "utf8"),
+      ).resolves.toContain("id: shared-course");
+      await expect(readFile(join(root, ".speclearn", "state", "progress.json"), "utf8")).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    } finally {
+      process.chdir(previousDirectory);
+      process.exitCode = previousExitCode;
+      listMessages.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("rejects conflicting course introduction overrides", async () => {
