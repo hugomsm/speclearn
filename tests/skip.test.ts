@@ -58,7 +58,7 @@ describe("audited module skips", () => {
       expect(skipped?.skipped_at).toBeDefined();
       expect(skipped?.skip_reason).toBe("Already comfortable with this topic");
       expect(skipped?.verification_signature).toBeUndefined();
-      expect(skipped?.state_checksum).toBe(calculateStateChecksum(skipped));
+      expect(skipped?.state_checksum).toBe(calculateStateChecksum(skipped, "skip-course"));
       expect(state?.modules.find((module) => module.id === "advanced")?.status).toBe("available");
     } finally {
       await rm(root, { recursive: true, force: true });

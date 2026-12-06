@@ -44,13 +44,13 @@ describe("Core SDL skills", () => {
     expect(SLX_COMMAND_TEMPLATES.start).toContain("8–12 short lines");
     expect(SLX_COMMAND_TEMPLATES.start).toContain("Course introduction: show|skip");
     expect(SLX_COMMAND_TEMPLATES.start).toContain("course_intro: \"never\"");
-    expect(SLX_COMMAND_TEMPLATES.start).toContain("npx speclearn start <course>");
+    expect(SLX_COMMAND_TEMPLATES.start).toContain("npx speclearn start <course-id-or-path>");
     expect(SLX_COMMAND_TEMPLATES.start).toContain("--no-intro");
     expect(SLX_COMMAND_TEMPLATES.start).toContain("Initial Failing Test Check");
     expect(SLX_COMMAND_TEMPLATES.start).toContain("Confirmed module tests fail before implementation begins");
     expect(SLX_COMMAND_TEMPLATES.start).toContain("Test suite already passes with no code written");
     expect(SLX_COMMAND_TEMPLATES.start).toContain("In sandbox mode");
-    expect(SLX_COMMAND_TEMPLATES.start).toContain("In workspace mode");
+    expect(SLX_COMMAND_TEMPLATES.start).toContain("In workspace or chaos mode");
     expect(SLX_COMMAND_TEMPLATES.start).toContain("never use the broader `regression_command`");
     expect(SLX_COMMAND_TEMPLATES.start).toContain("# TODO(speclearn)");
     expect(SLX_COMMAND_TEMPLATES.start).toContain("workspace");

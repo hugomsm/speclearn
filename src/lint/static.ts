@@ -133,6 +133,7 @@ function referenceRootValue(source: string, filePath: string): unknown {
 
 async function collectTestFiles(
   projectRoot: string,
+  testRoot: string,
   module: CourseModule,
   course: CourseSpec,
   source: string,
@@ -144,8 +145,8 @@ async function collectTestFiles(
   const declared = module.verification.test_files ?? [];
 
   for (const reference of declared) {
-    const target = resolve(projectRoot, reference);
-    if (!isWithinRoot(projectRoot, target)) {
+    let target = resolve(testRoot, reference);
+    if (!isWithinRoot(testRoot, target)) {
       diagnostics.push(
         diagnostic(
           "error",
@@ -157,7 +158,14 @@ async function collectTestFiles(
       );
       continue;
     }
-    const kind = await pathKind(target);
+    let kind = await pathKind(target);
+    if (kind === "missing" && testRoot !== projectRoot) {
+      const projectTarget = resolve(projectRoot, reference);
+      if (isWithinRoot(projectRoot, projectTarget) && (await pathKind(projectTarget)) === "file") {
+        target = projectTarget;
+        kind = "file";
+      }
+    }
     if (kind === "file") {
       found.add(target);
       continue;
@@ -187,9 +195,19 @@ async function collectTestFiles(
 
   for (const reference of commandPathArguments(module.verification.test_command)) {
     if (declared.includes(reference)) continue;
-    const target = resolve(projectRoot, reference);
-    if (!isWithinRoot(projectRoot, target)) continue;
-    const kind = await pathKind(target);
+    let target = resolve(testRoot, reference);
+    if (!isWithinRoot(testRoot, target)) continue;
+    let kind = await pathKind(target);
+    if (kind === "missing" && testRoot !== projectRoot) {
+      const projectTarget = resolve(projectRoot, reference);
+      if (isWithinRoot(projectRoot, projectTarget)) {
+        const projectKind = await pathKind(projectTarget);
+        if (projectKind !== "missing") {
+          target = projectTarget;
+          kind = projectKind;
+        }
+      }
+    }
     if (kind === "file" && isTestSource(target)) {
       found.add(target);
     } else if (kind === "directory") {
@@ -382,6 +400,7 @@ async function checkProjectReferences(
 export async function lintCourseFile(
   projectRoot: string,
   courseFilePath: string,
+  testRoot = projectRoot,
 ): Promise<CourseLintResult> {
   const courseFile = resolve(projectRoot, courseFilePath);
   const result: CourseLintResult = {
@@ -505,6 +524,7 @@ export async function lintCourseFile(
   for (const module of course.modules) {
     const testFiles = await collectTestFiles(
       projectRoot,
+      testRoot,
       module,
       course,
       source,

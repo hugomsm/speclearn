@@ -1,7 +1,7 @@
 import { exec } from "node:child_process";
-import { readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { loadSpec, type LoadedCourseSpec } from "../parser/load-spec.js";
+import { discoverCourseFiles } from "../lint/static.js";
 import {
   readProgress,
   reconcilePrerequisiteAvailability,
@@ -70,19 +70,24 @@ async function findCoursePath(projectRoot: string, state: ProgressState): Promis
   }
 
   const specsRoot = join(projectRoot, ".speclearn", "specs");
-  try {
-    const entries = await readdir(specsRoot, { withFileTypes: true });
-    const courseFile = entries.find((entry) => entry.isFile() && (entry.name.endsWith(".course.md") || entry.name.endsWith(".course.yaml") || entry.name.endsWith(".yml") || entry.name.endsWith(".md")));
-    if (courseFile) {
-      return join(specsRoot, courseFile.name);
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw error;
+  for (const courseFile of await discoverCourseFiles(specsRoot)) {
+    try {
+      if ((await loadSpec(courseFile)).id === state.active_course_id) {
+        return courseFile;
+      }
+    } catch {
+      continue;
     }
   }
 
-  throw new Error("No active course spec path is available. Run speclearn start <course> first.");
+  throw new Error(`No COURSE-SPEC path is available for ${state.active_course_id ?? "the selected course"}. Run speclearn start <course> first.`);
+}
+
+function executionRoot(projectRoot: string, state: ProgressState): string {
+  if (state.sandbox.path && state.sandbox.path !== ".") {
+    return resolve(projectRoot, state.sandbox.path);
+  }
+  return projectRoot;
 }
 
 function resolveModule(course: LoadedCourseSpec, state: ProgressState, requestedModuleId?: string) {
@@ -130,8 +135,9 @@ function runCommand(command: string, cwd: string): Promise<CommandResult> {
 export async function verifyInitialFailure(
   projectRoot: string,
   requestedModuleId: string,
+  courseId?: string,
 ): Promise<InitialFailureCheckResult> {
-  const state = await readProgress(projectRoot);
+  const state = await readProgress(projectRoot, courseId);
   if (!state) {
     throw new Error("No active progress state. Run speclearn start <course> first.");
   }
@@ -139,6 +145,7 @@ export async function verifyInitialFailure(
   const coursePath = await findCoursePath(projectRoot, state);
   const course = await loadSpec(coursePath);
   const module = resolveModule(course, state, requestedModuleId);
+  const runRoot = executionRoot(projectRoot, state);
   const progressModule = state.modules.find((item) => item.id === module.id);
   if (!progressModule) {
     throw new Error(`Module progress is not initialized: ${module.id}. Run speclearn start first.`);
@@ -172,7 +179,7 @@ export async function verifyInitialFailure(
   const integrity =
     testFiles.length === 0
       ? { valid: true, hashes: {}, errors: [] }
-      : await lockTestFiles(projectRoot, testFiles);
+      : await lockTestFiles(runRoot, testFiles);
   if (!integrity.valid) {
     return {
       courseId: course.id,
@@ -187,7 +194,7 @@ export async function verifyInitialFailure(
     };
   }
 
-  const result = await runCommand(module.verification.test_command, projectRoot);
+  const result = await runCommand(module.verification.test_command, runRoot);
   if (result.launchError) {
     return {
       courseId: course.id,
@@ -259,8 +266,12 @@ async function gitDiff(projectRoot: string): Promise<string> {
   });
 }
 
-export async function verifyModule(projectRoot: string, requestedModuleId?: string): Promise<VerificationResult> {
-  const state = await readProgress(projectRoot);
+export async function verifyModule(
+  projectRoot: string,
+  requestedModuleId?: string,
+  courseId?: string,
+): Promise<VerificationResult> {
+  const state = await readProgress(projectRoot, courseId);
   if (!state) {
     throw new Error("No active progress state. Run speclearn start <course> first.");
   }
@@ -268,6 +279,7 @@ export async function verifyModule(projectRoot: string, requestedModuleId?: stri
   const coursePath = await findCoursePath(projectRoot, state);
   const course = await loadSpec(coursePath);
   const module = resolveModule(course, state, requestedModuleId);
+  const runRoot = executionRoot(projectRoot, state);
   const progressModule = state.modules.find((item) => item.id === module.id);
   const grandfatheredCompletion =
     progressModule?.status === "completed" &&
@@ -303,7 +315,7 @@ export async function verifyModule(projectRoot: string, requestedModuleId?: stri
     !progressModule?.test_file_sha256 ||
     Object.keys(progressModule.test_file_sha256).length === 0
   ) {
-    integrity = await lockTestFiles(projectRoot, testFiles);
+    integrity = await lockTestFiles(runRoot, testFiles);
     if (integrity.valid) {
       const modules = state.modules.map((item) =>
         item.id === module.id ? { ...item, test_file_sha256: integrity.hashes } : item,
@@ -312,7 +324,7 @@ export async function verifyModule(projectRoot: string, requestedModuleId?: stri
     }
   } else {
     integrity = await verifyTestFiles(
-      projectRoot,
+      runRoot,
       progressModule?.test_file_sha256,
       testFiles,
     );
@@ -333,7 +345,7 @@ export async function verifyModule(projectRoot: string, requestedModuleId?: stri
     };
   }
 
-  const result = await runCommand(module.verification.test_command, projectRoot);
+  const result = await runCommand(module.verification.test_command, runRoot);
   const integrityErrors: string[] = [];
 
   if (result.exitCode !== 0) {
@@ -351,7 +363,7 @@ export async function verifyModule(projectRoot: string, requestedModuleId?: stri
 
   // Run optional regression command before marking complete
   if (module.verification.regression_command) {
-    const regressionResult = await runCommand(module.verification.regression_command, projectRoot);
+    const regressionResult = await runCommand(module.verification.regression_command, runRoot);
     if (regressionResult.exitCode !== 0) {
       return {
         courseId: course.id,
@@ -409,14 +421,18 @@ export async function verifyModule(projectRoot: string, requestedModuleId?: stri
   };
 }
 
-export async function verifyAllModules(projectRoot: string): Promise<CourseAuditResult> {
-  const state = await readProgress(projectRoot);
+export async function verifyAllModules(
+  projectRoot: string,
+  courseId?: string,
+): Promise<CourseAuditResult> {
+  const state = await readProgress(projectRoot, courseId);
   if (!state) {
     throw new Error("No active progress state. Run speclearn start <course> first.");
   }
 
   const coursePath = await findCoursePath(projectRoot, state);
   const course = await loadSpec(coursePath);
+  const runRoot = executionRoot(projectRoot, state);
   const modules = [...state.modules];
   const outcomes: CourseAuditResult["modules"] = [];
   let exitCode = 0;
@@ -448,19 +464,19 @@ export async function verifyAllModules(projectRoot: string): Promise<CourseAudit
     const integrity =
       testFiles.length === 0
         ? { valid: true, hashes: {}, errors: [] }
-        : await verifyTestFiles(projectRoot, progressModule.test_file_sha256, testFiles);
+        : await verifyTestFiles(runRoot, progressModule.test_file_sha256, testFiles);
 
     let failureReason: string | undefined;
     if (!integrity.valid) {
       failureReason = integrity.errors.join("; ");
     } else {
-      const testResult = await runCommand(courseModule.verification.test_command, projectRoot);
+      const testResult = await runCommand(courseModule.verification.test_command, runRoot);
       if (testResult.exitCode !== 0) {
         failureReason = `Test command exited with code ${testResult.exitCode}.`;
       } else if (courseModule.verification.regression_command) {
         const regressionResult = await runCommand(
           courseModule.verification.regression_command,
-          projectRoot,
+          runRoot,
         );
         if (regressionResult.exitCode !== 0) {
           failureReason = `Regression command exited with code ${regressionResult.exitCode}.`;

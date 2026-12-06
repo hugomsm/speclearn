@@ -1,25 +1,27 @@
 import { loadSpec } from "../parser/load-spec.js";
 import { readProjectConfig, type CourseIntroMode } from "../config.js";
 import {
-  readProgress,
+  readAllProgress,
   reconcilePrerequisiteAvailability,
   writeProgress,
   type ProgressState,
 } from "../state/progress.js";
-import { createLearningBranch, createSandboxDirectory, inspectGitStatus } from "./sandbox.js";
+import { createLearningWorktree, createSandboxDirectory } from "./sandbox.js";
+import { CourseCollisionError, findCourseCollisions } from "./collisions.js";
 
 export interface StartOptions {
   /** Override the delivery mode for this session without mutating the course file. */
-  mode?: "sandbox" | "workspace" | undefined;
+  mode?: "sandbox" | "workspace" | "chaos" | undefined;
   /** Override the saved course-introduction preference for this start only. */
   intro?: boolean | undefined;
+  collisionResolution?: "continue-on-branch" | "worktree" | undefined;
 }
 
 export interface StartResult {
   courseId: string;
   courseStart: { isNewCourse: boolean; isFirstCourse: boolean };
   showCourseIntro: boolean;
-  mode: "sandbox" | "workspace";
+  mode: "sandbox" | "workspace" | "chaos";
   sandbox: { branch?: string; path?: string };
   progress: ProgressState;
 }
@@ -31,40 +33,41 @@ export async function startCourse(
 ): Promise<StartResult> {
   const course = await loadSpec(coursePath);
   // Effective mode: CLI flag > course declaration > default sandbox
-  const effectiveMode: "sandbox" | "workspace" = options.mode ?? course.mode ?? "sandbox";
+  const effectiveMode: "sandbox" | "workspace" | "chaos" =
+    options.mode ?? course.mode ?? "sandbox";
   const config = await readProjectConfig(projectRoot);
-
   let sandbox: { branch?: string; path?: string };
-
-  if (effectiveMode === "workspace") {
-    // Workspace mode: operate directly in existing files, no branch or directory isolation.
-    sandbox = { path: "." };
-  } else {
-    const gitStatus = await inspectGitStatus(projectRoot);
-
-    if (gitStatus.isGitRepository && !gitStatus.isClean) {
-      throw new Error(
-        "The Git working tree has uncommitted changes. Commit or stash unrelated work before starting a course, or use a separate .speclearn/sandbox/ directory.",
-      );
+  const collisions = await findCourseCollisions(projectRoot, course, effectiveMode);
+  if (collisions.length > 0) {
+    if (!options.collisionResolution) {
+      throw new CourseCollisionError(collisions);
     }
-
-    if (gitStatus.isGitRepository) {
-      const branch = await createLearningBranch(projectRoot, course.id);
-      sandbox = { branch };
+    if (
+      options.collisionResolution === "continue-on-branch" &&
+      collisions.some((collision) => collision.requiresIsolation)
+    ) {
+      throw new CourseCollisionError(collisions);
+    }
+    if (options.collisionResolution === "worktree") {
+      sandbox = await createLearningWorktree(projectRoot, course.id);
     } else {
-      const path = await createSandboxDirectory(projectRoot, course.id);
-      sandbox = { path };
+      sandbox = effectiveMode === "sandbox"
+        ? { path: await createSandboxDirectory(projectRoot, course.id) }
+        : { path: "." };
     }
+  } else if (effectiveMode === "sandbox") {
+    sandbox = { path: await createSandboxDirectory(projectRoot, course.id) };
+  } else {
+    sandbox = { path: "." };
   }
-
-  const existing = await readProgress(projectRoot);
-  const resumingCourse = existing?.active_course_id === course.id;
+  const existing = await readAllProgress(projectRoot);
+  const existingCourse = existing?.courses[course.id];
+  const resumingCourse = existingCourse !== undefined;
   const startedCourseIds =
-    existing?.course_start_history?.started_course_ids ??
-    (existing?.active_course_id ? [existing.active_course_id] : []);
+    existing?.course_start_history?.started_course_ids ?? Object.keys(existing?.courses ?? {});
   const isNewCourse = !startedCourseIds.includes(course.id);
   const previousFirstCourseId =
-    existing?.course_start_history?.first_course_id ?? existing?.active_course_id ?? null;
+    existing?.course_start_history?.first_course_id ?? startedCourseIds[0] ?? null;
   const isFirstCourse = previousFirstCourseId === null && isNewCourse;
   const introMode: CourseIntroMode = config.course_intro ?? "new-course";
   const configuredIntro =
@@ -80,7 +83,7 @@ export async function startCourse(
   };
   const modules = course.modules.map((module) => {
     const previous = resumingCourse
-      ? existing.modules.find((item) => item.id === module.id)
+      ? existingCourse?.modules.find((item) => item.id === module.id)
       : undefined;
     return previous ?? {
       id: module.id,
@@ -94,8 +97,7 @@ export async function startCourse(
     active_course_path: coursePath,
     course_intro_due: showCourseIntro,
     course_start_history: courseStartHistory,
-    // Persist session mode override only if it differs from the course default
-    ...(options.mode !== undefined ? { mode: effectiveMode } : {}),
+    mode: effectiveMode,
     sandbox,
     modules: reconcilePrerequisiteAvailability(course.modules, modules),
   };

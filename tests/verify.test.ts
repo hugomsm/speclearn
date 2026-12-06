@@ -479,4 +479,106 @@ modules:
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it("audits same-named modules only in the selected course", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-course-scoped-audit-"));
+    const specsRoot = join(root, ".speclearn", "specs");
+    const firstPath = join(specsRoot, "course-one.course.yaml");
+    const secondPath = join(specsRoot, "course-two.course.yaml");
+    const courseDocument = (id: string, exitCode: number) => `schema_version: "1.0"
+id: ${id}
+title: ${id}
+author: SpecLearn Tests
+tier: personal
+level: beginner
+estimated_hours: 1
+mode: workspace
+modules:
+  - id: shared-module
+    title: Shared Module
+    universal_concepts: [Testing]
+    arch_context: [Node.js]
+    verification:
+      test_command: node -e "process.exit(${exitCode})"
+      rubric_checks: [Course-specific behavior passes]
+`;
+    try {
+      await import("node:fs/promises").then((fs) => fs.mkdir(specsRoot, { recursive: true }));
+      await writeFile(firstPath, courseDocument("course-one", 0), "utf8");
+      await writeFile(secondPath, courseDocument("course-two", 1), "utf8");
+      const completedModule = {
+        id: "shared-module",
+        status: "completed" as const,
+        test_file_sha256: {},
+        verification_signature: "verified",
+        completed_at: new Date().toISOString(),
+      };
+      await writeProgress(root, {
+        active_course_id: "course-one",
+        active_course_path: firstPath,
+        mode: "workspace",
+        sandbox: {},
+        modules: [completedModule],
+      });
+      await writeProgress(root, {
+        active_course_id: "course-two",
+        active_course_path: secondPath,
+        mode: "workspace",
+        sandbox: {},
+        modules: [completedModule],
+      });
+
+      const firstAudit = await verifyAllModules(root, "course-one");
+      expect(firstAudit.exitCode).toBe(0);
+      expect((await readProgress(root, "course-one"))?.modules[0]?.status).toBe("completed");
+      expect((await readProgress(root, "course-two"))?.modules[0]?.status).toBe("completed");
+
+      const secondAudit = await verifyAllModules(root, "course-two");
+      expect(secondAudit.exitCode).toBe(1);
+      expect((await readProgress(root, "course-two"))?.modules[0]?.status).toBe("invalidated");
+      expect((await readProgress(root, "course-one"))?.modules[0]?.status).toBe("completed");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("runs a sandbox course verification from its own execution directory", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-course-execution-root-"));
+    const sandboxRoot = join(root, ".speclearn", "sandbox", "sandbox-course");
+    const coursePath = join(root, "sandbox-course.course.yaml");
+    try {
+      await import("node:fs/promises").then((fs) => fs.mkdir(sandboxRoot, { recursive: true }));
+      await writeFile(join(sandboxRoot, "sandbox-marker.txt"), "course-specific\n", "utf8");
+      await writeFile(coursePath, `schema_version: "1.0"
+id: sandbox-course
+title: Sandbox Course
+author: SpecLearn Tests
+tier: personal
+level: beginner
+estimated_hours: 1
+mode: sandbox
+modules:
+  - id: module-one
+    title: Module One
+    universal_concepts: [Testing]
+    arch_context: [Node.js]
+    verification:
+      test_command: node -e "require('node:fs').accessSync('sandbox-marker.txt')"
+      rubric_checks: [The sandbox marker is available]
+`, "utf8");
+      await writeProgress(root, {
+        active_course_id: "sandbox-course",
+        active_course_path: coursePath,
+        mode: "sandbox",
+        sandbox: { path: sandboxRoot },
+        modules: [{ id: "module-one", status: "available", initial_failure_verified: true }],
+      });
+
+      const result = await verifyModule(root, "module-one", "sandbox-course");
+      expect(result.completed).toBe(true);
+      expect((await readProgress(root, "sandbox-course"))?.modules[0]?.status).toBe("completed");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

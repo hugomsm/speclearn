@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { startCourse } from "../src/sandbox/start.js";
-import { progressPath, readProgress, writeProgress } from "../src/state/progress.js";
+import { CourseCollisionError } from "../src/sandbox/collisions.js";
+import { progressPath, readAllProgress, readProgress, writeProgress } from "../src/state/progress.js";
 
 const prerequisiteCourse = `schema_version: "1.0"
 id: prerequisite-course
@@ -31,6 +32,17 @@ modules:
       test_command: node -e "process.exit(0)"
       rubric_checks: [Advanced tests pass]
 `;
+
+function courseWithTarget(
+  id: string,
+  target: string,
+  mode: "sandbox" | "workspace" | "chaos" = "workspace",
+): string {
+  return prerequisiteCourse
+    .replaceAll("prerequisite-course", id)
+    .replace("mode: workspace", `mode: ${mode}`)
+    .replace("    title: Foundation\n", `    title: Foundation\n    target_files: [${target}]\n`);
+}
 
 describe("course start state", () => {
   it("initializes new modules with unverified initial-test evidence", async () => {
@@ -131,14 +143,14 @@ describe("course start state", () => {
     );
     try {
       await writeFile(coursePath, prerequisiteCourse, "utf8");
-      const firstStart = await startCourse(root, coursePath, { mode: "workspace" });
+      const firstStart = await startCourse(root, coursePath, { mode: "sandbox" });
       expect(firstStart.courseStart).toEqual({ isNewCourse: true, isFirstCourse: true });
 
-      const resumed = await startCourse(root, coursePath, { mode: "workspace" });
+      const resumed = await startCourse(root, coursePath, { mode: "sandbox" });
       expect(resumed.courseStart).toEqual({ isNewCourse: false, isFirstCourse: false });
 
       await writeFile(coursePath, secondCourse, "utf8");
-      const switched = await startCourse(root, coursePath, { mode: "workspace" });
+      const switched = await startCourse(root, coursePath, { mode: "sandbox" });
       expect(switched.courseStart).toEqual({ isNewCourse: true, isFirstCourse: false });
       expect(switched.progress.course_start_history).toEqual({
         first_course_id: "prerequisite-course",
@@ -146,7 +158,7 @@ describe("course start state", () => {
       });
 
       await writeFile(coursePath, prerequisiteCourse, "utf8");
-      const returned = await startCourse(root, coursePath, { mode: "workspace" });
+      const returned = await startCourse(root, coursePath, { mode: "sandbox" });
       expect(returned.courseStart.isNewCourse).toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -168,7 +180,7 @@ describe("course start state", () => {
         modules: [{ id: "legacy-module", status: "available" }],
       });
 
-      const result = await startCourse(root, coursePath, { mode: "workspace" });
+      const result = await startCourse(root, coursePath, { mode: "sandbox" });
 
       expect(result.courseStart).toEqual({ isNewCourse: true, isFirstCourse: false });
       expect(result.progress.course_start_history).toEqual({
@@ -189,8 +201,8 @@ describe("course start state", () => {
       await writeFile(coursePath, prerequisiteCourse, "utf8");
       await writeFile(configPath, JSON.stringify({ course_intro: "new-course" }), "utf8");
 
-      expect((await startCourse(root, coursePath, { mode: "workspace" })).showCourseIntro).toBe(true);
-      expect((await startCourse(root, coursePath, { mode: "workspace" })).showCourseIntro).toBe(false);
+      expect((await startCourse(root, coursePath, { mode: "sandbox" })).showCourseIntro).toBe(true);
+      expect((await startCourse(root, coursePath, { mode: "sandbox" })).showCourseIntro).toBe(false);
 
       await writeFile(configPath, JSON.stringify({ course_intro: "first-time" }), "utf8");
       await writeFile(
@@ -198,7 +210,7 @@ describe("course start state", () => {
         prerequisiteCourse.replaceAll("prerequisite-course", "second-course"),
         "utf8",
       );
-      expect((await startCourse(root, coursePath, { mode: "workspace" })).showCourseIntro).toBe(false);
+      expect((await startCourse(root, coursePath, { mode: "sandbox" })).showCourseIntro).toBe(false);
 
       await writeFile(configPath, JSON.stringify({ course_intro: "never" }), "utf8");
       await writeFile(
@@ -206,9 +218,9 @@ describe("course start state", () => {
         prerequisiteCourse.replaceAll("prerequisite-course", "third-course"),
         "utf8",
       );
-      expect((await startCourse(root, coursePath, { mode: "workspace" })).showCourseIntro).toBe(false);
+      expect((await startCourse(root, coursePath, { mode: "sandbox" })).showCourseIntro).toBe(false);
       expect(
-        (await startCourse(root, coursePath, { mode: "workspace", intro: true })).showCourseIntro,
+        (await startCourse(root, coursePath, { mode: "sandbox", intro: true })).showCourseIntro,
       ).toBe(true);
 
       await writeFile(configPath, JSON.stringify({ course_intro: "new-course" }), "utf8");
@@ -218,9 +230,9 @@ describe("course start state", () => {
         "utf8",
       );
       expect(
-        (await startCourse(root, coursePath, { mode: "workspace", intro: false })).showCourseIntro,
+        (await startCourse(root, coursePath, { mode: "sandbox", intro: false })).showCourseIntro,
       ).toBe(false);
-      expect((await readProgress(root))?.course_intro_due).toBe(false);
+      expect((await readProgress(root, "fourth-course"))?.course_intro_due).toBe(false);
       expect(JSON.parse(await readFile(configPath, "utf8")).course_intro).toBe("new-course");
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -237,15 +249,95 @@ describe("course start state", () => {
       }), "utf8");
       await writeFile(coursePath, prerequisiteCourse, "utf8");
 
-      expect((await startCourse(root, coursePath, { mode: "workspace" })).showCourseIntro).toBe(true);
-      expect((await startCourse(root, coursePath, { mode: "workspace" })).showCourseIntro).toBe(false);
+      expect((await startCourse(root, coursePath, { mode: "sandbox" })).showCourseIntro).toBe(true);
+      expect((await startCourse(root, coursePath, { mode: "sandbox" })).showCourseIntro).toBe(false);
 
       await writeFile(
         coursePath,
         prerequisiteCourse.replaceAll("prerequisite-course", "second-course"),
         "utf8",
       );
-      expect((await startCourse(root, coursePath, { mode: "workspace" })).showCourseIntro).toBe(false);
+      expect((await startCourse(root, coursePath, { mode: "sandbox" })).showCourseIntro).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("uses separate sandbox roots for concurrent courses", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-start-course-sandboxes-"));
+    const coursePath = join(root, "course.course.yaml");
+    try {
+      await writeFile(coursePath, prerequisiteCourse.replace("mode: workspace", "mode: sandbox"), "utf8");
+      const first = await startCourse(root, coursePath);
+      await writeFile(coursePath, prerequisiteCourse.replaceAll("prerequisite-course", "second-course").replace("mode: workspace", "mode: sandbox"), "utf8");
+      const second = await startCourse(root, coursePath);
+
+      expect(first.sandbox.path).toContain(".speclearn");
+      expect(first.sandbox.path).toContain("sandbox");
+      expect(first.sandbox.path).toContain("prerequisite-course");
+      expect(second.sandbox.path).toContain("second-course");
+      expect(first.sandbox.path).not.toBe(second.sandbox.path);
+      expect(Object.keys((await readAllProgress(root))?.courses ?? {}).sort()).toEqual([
+        "prerequisite-course",
+        "second-course",
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("warns before shared workspace courses and blocks overlapping targets", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-start-collisions-"));
+    const firstPath = join(root, "first.course.yaml");
+    const secondPath = join(root, "second.course.yaml");
+    const thirdPath = join(root, "third.course.yaml");
+    try {
+      await writeFile(firstPath, courseWithTarget("first-course", "src/one.ts"), "utf8");
+      await startCourse(root, firstPath);
+
+      await writeFile(secondPath, courseWithTarget("second-course", "src/two.ts"), "utf8");
+      await expect(startCourse(root, secondPath)).rejects.toBeInstanceOf(CourseCollisionError);
+      await expect(
+        startCourse(root, secondPath, { collisionResolution: "continue-on-branch" }),
+      ).resolves.toMatchObject({ courseId: "second-course" });
+
+      await writeFile(thirdPath, courseWithTarget("third-course", "src/one.ts"), "utf8");
+      await expect(startCourse(root, thirdPath)).rejects.toMatchObject({
+        collisions: expect.arrayContaining([
+          expect.objectContaining({ requiresIsolation: true }),
+        ]),
+      });
+      await expect(
+        startCourse(root, thirdPath, { collisionResolution: "continue-on-branch" }),
+      ).rejects.toBeInstanceOf(CourseCollisionError);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("checks chaos collisions and reports failed worktree isolation before recording progress", async () => {
+    const root = await mkdtemp(join(tmpdir(), "speclearn-start-chaos-collisions-"));
+    const firstPath = join(root, "first.course.yaml");
+    const secondPath = join(root, "second.course.yaml");
+    const thirdPath = join(root, "third.course.yaml");
+    try {
+      await writeFile(firstPath, courseWithTarget("first-course", "src/one.ts"), "utf8");
+      await startCourse(root, firstPath);
+
+      await writeFile(secondPath, courseWithTarget("second-course", "src/two.ts", "chaos"), "utf8");
+      await expect(startCourse(root, secondPath)).rejects.toBeInstanceOf(CourseCollisionError);
+      await expect(
+        startCourse(root, secondPath, { collisionResolution: "continue-on-branch" }),
+      ).resolves.toMatchObject({ mode: "chaos" });
+
+      await writeFile(thirdPath, courseWithTarget("third-course", "src/one.ts", "chaos"), "utf8");
+      await expect(
+        startCourse(root, thirdPath, { collisionResolution: "worktree" }),
+      ).rejects.toThrow("not inside a Git repository");
+      expect(Object.keys((await readAllProgress(root))?.courses ?? {}).sort()).toEqual([
+        "first-course",
+        "second-course",
+      ]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

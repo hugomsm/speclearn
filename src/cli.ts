@@ -15,6 +15,7 @@ import {
   syncNotesGitIgnore,
 } from "./init/initialize.js";
 import { readCourseNotes } from "./notes.js";
+import { addCourse, listCourses } from "./courses/library.js";
 import {
   lintCourseFile,
   resolveCourseSelector,
@@ -22,12 +23,15 @@ import {
 import { checkInitialFailures } from "./lint/live.js";
 import type { LintDiagnostic } from "./lint/types.js";
 import {
+  CourseSelectionRequiredError,
   createEmptyProgress,
+  readAllProgress,
   readProgress,
   renderDagStatus,
   renderProgressBar,
 } from "./state/progress.js";
 import { startCourse, type StartOptions } from "./sandbox/start.js";
+import { CourseCollisionError } from "./sandbox/collisions.js";
 import { skipModule } from "./sandbox/skip.js";
 import { verifyAllModules, verifyInitialFailure, verifyModule } from "./commands/verify.js";
 
@@ -37,6 +41,44 @@ export const BANNER = `
   S P E C L E A R N
   Spec-Driven Learning
   for Coding Agents`;
+
+async function selectProgressCourse(
+  projectRoot: string,
+  requestedCourseId?: string,
+): Promise<string | undefined> {
+  const store = await readAllProgress(projectRoot);
+  const courseIds = Object.keys(store?.courses ?? {});
+  if (requestedCourseId) {
+    if (!courseIds.includes(requestedCourseId)) {
+      throw new Error(
+        `No progress found for course "${requestedCourseId}". Available courses: ${courseIds.join(", ") || "none"}.`,
+      );
+    }
+    return requestedCourseId;
+  }
+  if (courseIds.length === 0) return undefined;
+  if (courseIds.length === 1) return courseIds[0];
+  if (!process.stdin.isTTY) {
+    throw new CourseSelectionRequiredError(courseIds);
+  }
+
+  const selected = await clack.select({
+    message: "Choose a course",
+    options: courseIds.map((courseId) => ({ value: courseId, label: courseId })),
+  });
+  if (clack.isCancel(selected)) {
+    throw new Error("Course selection cancelled.");
+  }
+  return selected;
+}
+
+async function resolveCoursePath(projectRoot: string, selector: string): Promise<string> {
+  const selection = await resolveCourseSelector(projectRoot, selector);
+  if (selection.error || selection.files.length !== 1) {
+    throw new Error(selection.error ?? `Course selection "${selector}" is ambiguous.`);
+  }
+  return selection.files[0]!;
+}
 
 export function createCli(): Command {
   const program = new Command();
@@ -187,6 +229,70 @@ export function createCli(): Command {
     });
 
   program
+    .command("add")
+    .description("Fetch, validate, and install a COURSE-SPEC package")
+    .argument("<source>", "local path, HTTPS URL, GitHub URL, or github:owner/repository/path")
+    .option("--force", "replace an installed course with the same COURSE-SPEC ID")
+    .action(async (source: string, options: { force?: boolean }) => {
+      try {
+        const result = await addCourse(process.cwd(), source, {
+          ...(options.force ? { force: true } : {}),
+          ...(process.stdin.isTTY
+            ? {
+                confirmReplacement: async (courseId: string) => {
+                  const confirmed = await clack.confirm({
+                    message: `Course "${courseId}" is already installed. Replace it after validation?`,
+                    initialValue: false,
+                  });
+                  return !clack.isCancel(confirmed) && confirmed;
+                },
+              }
+            : {}),
+        });
+        clack.outro(
+          pc.green(
+            `${result.replaced ? "Replaced" : "Installed"} ${result.course.id} at ${result.path}`,
+          ),
+        );
+      } catch (error) {
+        clack.log.error(pc.red(error instanceof Error ? error.message : String(error)));
+        process.exitCode = 1;
+      }
+    });
+
+  program
+    .command("list")
+    .description("List installed courses and their progress")
+    .action(async () => {
+      try {
+        const courses = await listCourses(process.cwd());
+        if (courses.length === 0) {
+          clack.outro("No installed courses found under .speclearn/specs/.");
+          return;
+        }
+        for (const course of courses) {
+          const title = course.title ? ` — ${course.title}` : "";
+          const counts = course.total > 0
+            ? ` (${course.completed} completed, ${course.skipped} skipped of ${course.total})`
+            : "";
+          const error = course.error ? ` — ERROR: ${course.error}` : "";
+          const color = course.error
+            ? pc.red
+            : course.status === "completed"
+              ? pc.green
+              : course.status === "in_progress"
+                ? pc.yellow
+                : pc.dim;
+          clack.log.message(`${color(course.status)}  ${course.id}${title}${counts}${error}`);
+        }
+        clack.outro(pc.green(`Listed ${courses.length} installed course(s)`));
+      } catch (error) {
+        clack.log.error(pc.red(error instanceof Error ? error.message : String(error)));
+        process.exitCode = 1;
+      }
+    });
+
+  program
     .command("lint")
     .description("Check COURSE-SPEC files for structural and test-quality issues")
     .argument("[path-or-course-id]", "course file path or ID; defaults to all local courses")
@@ -287,29 +393,77 @@ export function createCli(): Command {
   program
     .command("start")
     .description("Start a COURSE-SPEC in sandbox or workspace mode")
-    .argument("<course>", "path to a COURSE-SPEC Markdown or YAML file")
+    .argument("<course-id-or-path>", "course ID or path to a COURSE-SPEC file")
     .option("--workspace", "run in workspace mode — guide edits in real project files (overrides course setting)")
     .option("--sandbox", "run in sandbox mode — isolated branch or directory (overrides course setting)")
+    .option("--chaos", "run in chaos mode — work directly in shared project files")
+    .option("--worktree", "start in an isolated Git worktree when course targets may collide")
+    .option("--continue-on-branch", "continue on this branch when colliding course targets are disjoint")
     .option("--intro", "show the course introduction for this start")
     .option("--no-intro", "skip the course introduction for this start")
-    .action(async (coursePath: string, options: {
+    .action(async (courseSelector: string, options: {
       workspace?: boolean;
       sandbox?: boolean;
+      chaos?: boolean;
+      worktree?: boolean;
+      continueOnBranch?: boolean;
       intro?: boolean;
     }) => {
       try {
-        const modeOverride: "sandbox" | "workspace" | undefined =
-          options.workspace ? "workspace" : options.sandbox ? "sandbox" : undefined;
+        const selectedModes = [options.workspace, options.sandbox, options.chaos].filter(Boolean).length;
+        if (selectedModes > 1) {
+          throw new Error("Choose only one of --workspace, --sandbox, or --chaos.");
+        }
+        if (options.worktree && options.continueOnBranch) {
+          throw new Error("Choose only one of --worktree or --continue-on-branch.");
+        }
+        const modeOverride: "sandbox" | "workspace" | "chaos" | undefined =
+          options.workspace ? "workspace" : options.sandbox ? "sandbox" : options.chaos ? "chaos" : undefined;
         const startOptions: StartOptions = {
           ...(modeOverride ? { mode: modeOverride } : {}),
           ...(options.intro !== undefined ? { intro: options.intro } : {}),
+          ...(options.worktree ? { collisionResolution: "worktree" as const } : {}),
+          ...(options.continueOnBranch ? { collisionResolution: "continue-on-branch" as const } : {}),
         };
-        const result = await startCourse(process.cwd(), coursePath, startOptions);
-        const modeLabel = result.mode === "workspace" ? "workspace mode" : "sandbox";
-        const location = result.mode === "workspace"
+        const coursePath = await resolveCoursePath(process.cwd(), courseSelector);
+        let result: Awaited<ReturnType<typeof startCourse>>;
+        try {
+          result = await startCourse(process.cwd(), coursePath, startOptions);
+        } catch (error) {
+          if (!(error instanceof CourseCollisionError) || !process.stdin.isTTY) {
+            throw error;
+          }
+          const collisionOptions: Array<{
+            value: NonNullable<StartOptions["collisionResolution"]>;
+            label: string;
+          }> = [];
+          if (error.collisions.some((collision) => !collision.requiresIsolation)) {
+            collisionOptions.push({
+              value: "continue-on-branch",
+              label: "Continue on the current branch (targets are disjoint)",
+            });
+          }
+          collisionOptions.push({
+            value: "worktree",
+            label: "Create an isolated Git worktree",
+          });
+          const selected = await clack.select({
+            message: error.message,
+            options: collisionOptions,
+          });
+          if (clack.isCancel(selected)) {
+            throw new Error("Course start cancelled before changing progress.");
+          }
+          result = await startCourse(process.cwd(), coursePath, {
+            ...startOptions,
+            collisionResolution: selected === "worktree" ? "worktree" : "continue-on-branch",
+          });
+        }
+        const modeLabel = result.mode === "workspace" ? "workspace mode" : result.mode === "chaos" ? "chaos mode" : "sandbox";
+        const location = result.mode !== "sandbox"
           ? "workspace (real project files)"
           : result.sandbox.branch
-            ? `branch ${result.sandbox.branch}`
+            ? `worktree ${result.sandbox.path} (branch ${result.sandbox.branch})`
             : `directory ${result.sandbox.path ?? ".speclearn/sandbox/"}`;
         clack.outro(
           pc.green(
@@ -326,10 +480,12 @@ export function createCli(): Command {
     .command("skip")
     .description("Skip a module without marking it verified or completed")
     .argument("<module>", "module ID to mark as skipped")
+    .option("--course <course-id>", "course whose module should be skipped")
     .option("--reason <text>", "record why you are skipping this module")
-    .action(async (moduleId: string, options: { reason?: string }) => {
+    .action(async (moduleId: string, options: { reason?: string; course?: string }) => {
       try {
-        await skipModule(process.cwd(), moduleId, options.reason);
+        const courseId = await selectProgressCourse(process.cwd(), options.course);
+        await skipModule(process.cwd(), moduleId, options.reason, courseId);
         clack.outro(pc.green(`Marked ${moduleId} as skipped, not verified or completed`));
       } catch (error) {
         clack.log.error(pc.red(error instanceof Error ? error.message : String(error)));
@@ -340,9 +496,11 @@ export function createCli(): Command {
   program
     .command("status")
     .description("Show your current learning progress")
-    .action(async () => {
+    .argument("[course-id]", "course whose progress should be displayed")
+    .action(async (requestedCourseId?: string) => {
       try {
-        const state = await readProgress(process.cwd());
+        const courseId = await selectProgressCourse(process.cwd(), requestedCourseId);
+        const state = await readProgress(process.cwd(), courseId);
         if (!state) {
           clack.log.warning("No learning progress found. Run speclearn init first.");
           return;
@@ -361,16 +519,18 @@ export function createCli(): Command {
     .argument("[module-id]", "module ID; defaults to the active module")
     .option("--all", "re-run tests and integrity checks for completed modules in the active course")
     .option("--baseline", "confirm module tests fail before implementation begins")
-    .action(async (moduleId: string | undefined, options: { all?: boolean; baseline?: boolean }) => {
+    .option("--course <course-id>", "course whose module should be verified")
+    .action(async (moduleId: string | undefined, options: { all?: boolean; baseline?: boolean; course?: string }) => {
       try {
         if (options.all && options.baseline) {
           throw new Error("Choose either --all or --baseline, not both.");
         }
+        const courseId = await selectProgressCourse(process.cwd(), options.course);
         if (options.baseline) {
           if (!moduleId) {
             throw new Error("Provide a module ID for the Initial Failing Test Check.");
           }
-          const result = await verifyInitialFailure(process.cwd(), moduleId);
+          const result = await verifyInitialFailure(process.cwd(), moduleId, courseId);
           if (result.outcome === "confirmed") {
             clack.outro(pc.green(result.message));
           } else {
@@ -388,7 +548,7 @@ export function createCli(): Command {
           throw new Error("Do not provide a module ID with --all.");
         }
         if (options.all) {
-          const result = await verifyAllModules(process.cwd());
+          const result = await verifyAllModules(process.cwd(), courseId);
           for (const module of result.modules) {
             if (module.status === "completed") {
               clack.log.success(`${module.moduleId}: completed and audit passed`);
@@ -409,7 +569,7 @@ export function createCli(): Command {
           return;
         }
 
-        const result = await verifyModule(process.cwd(), moduleId);
+        const result = await verifyModule(process.cwd(), moduleId, courseId);
         if (result.preconditionError) {
           clack.log.error(pc.red(result.preconditionError));
           process.exitCode = 1;
@@ -431,7 +591,7 @@ export function createCli(): Command {
           return;
         }
         clack.outro(pc.green(`Verified and completed ${result.moduleId}`));
-        console.log(renderDagStatus(await readProgress(process.cwd()) ?? { active_course_id: result.courseId, sandbox: {}, modules: [] }));
+        console.log(renderDagStatus(await readProgress(process.cwd(), result.courseId) ?? { active_course_id: result.courseId, sandbox: {}, modules: [] }));
       } catch (error) {
         clack.log.error(pc.red(error instanceof Error ? error.message : String(error)));
         process.exitCode = 1;

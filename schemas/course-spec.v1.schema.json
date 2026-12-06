@@ -49,7 +49,8 @@
           "type": "string",
           "enum": [
             "sandbox",
-            "workspace"
+            "workspace",
+            "chaos"
           ],
           "default": "sandbox"
         },
